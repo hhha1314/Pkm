@@ -7,6 +7,7 @@ const DB = (function () {
       version: 1,
       notes: [],
       records: [],
+      learning: [],
       settings: { dailyCount: DEFAULT_DAILY_COUNT },
       dailyTask: null,
       seeded: false
@@ -22,6 +23,7 @@ const DB = (function () {
       Object.assign(base, data);
       base.notes = Array.isArray(base.notes) ? base.notes : [];
       base.records = Array.isArray(base.records) ? base.records : [];
+      base.learning = Array.isArray(base.learning) ? base.learning : [];
       base.settings = Object.assign({ dailyCount: DEFAULT_DAILY_COUNT }, base.settings || {});
       return base;
     } catch (e) {
@@ -98,10 +100,23 @@ function saveNote(input) {
     note.reviewDate = input.reviewDate || DB.addDays(DB.todayKey(), 3);
     db.notes.unshift(note);
   } else if (existing) {
+    if (input.reviewDate) {
+      const reviewed = toDateKey(input.reviewDate);
+      if (reviewed) note.reviewDate = reviewed;
+    }
     Object.assign(existing, note);
   }
   DB.save(db);
   return note.id;
+}
+
+function updateNoteFields(id, patch) {
+  const db = DB.load();
+  const note = db.notes.find(n => n.id === id);
+  if (!note) return null;
+  Object.assign(note, patch || {});
+  DB.save(db);
+  return note;
 }
 
 function deleteNote(id) {
@@ -139,6 +154,22 @@ function addRecord(rec) {
   DB.save(db);
 }
 
+// ---------- 学习时长记录（learning_records）----------
+function listLearning() {
+  return DB.load().learning;
+}
+
+function addLearning(rec) {
+  const db = DB.load();
+  db.learning.push(Object.assign({
+    id: DB.uid('lr'),
+    type: 'learning',
+    date: DB.todayKey(),
+    createdAt: new Date().toISOString()
+  }, rec));
+  DB.save(db);
+}
+
 // ---------- 每日任务 ----------
 function getDailyTask() {
   return DB.load().dailyTask;
@@ -171,11 +202,13 @@ function exportJSON() {
     app: { name: '李鹏飞知识管理 PKM（网页版）', version: '1.0.0' },
     summary: {
       notes: db.notes.length,
-      reviewRecords: db.records.length
+      reviewRecords: db.records.length,
+      learningRecords: db.learning.length
     },
     data: {
       notes: db.notes.map(cleanForExport),
-      review_records: db.records.map(cleanForExport)
+      review_records: db.records.map(cleanForExport),
+      learning_records: db.learning.map(cleanForExport)
     },
     web: {
       settings: db.settings,
@@ -193,39 +226,221 @@ function cleanForExport(doc) {
   return out;
 }
 
+// ---------- 导入解析（兼容标准 JSON / JSON 数组 / NDJSON / 多个拼接 JSON）----------
+function parseImportText(text) {
+  let raw = String(text === undefined || text === null ? '' : text);
+  if (raw.charCodeAt(0) === 0xFEFF) raw = raw.slice(1); // 去 BOM
+  raw = raw.trim();
+  if (!raw) throw new Error('文件内容为空');
+  try {
+    return JSON.parse(raw);
+  } catch (firstError) {
+    // NDJSON：每行一个 JSON 对象（数据库控制台/逐行导出常见）
+    const lines = raw.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+    if (lines.length > 1) {
+      const items = [];
+      let ok = true;
+      for (let i = 0; i < lines.length; i++) {
+        try { items.push(JSON.parse(lines[i])); }
+        catch (e) { ok = false; break; }
+      }
+      if (ok && items.length) return items.length === 1 ? items[0] : items;
+    }
+    // 多个 JSON 值直接拼接（无换行或跨行）
+    const values = scanJsonValues(raw);
+    if (values.length > 1) return values;
+    throw new Error('不是有效的 JSON：' + firstError.message);
+  }
+}
+
+// 扫描字符串中的多个顶层 JSON 值（支持对象/数组/基本值）
+function scanJsonValues(text) {
+  const values = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    while (i < n && /[\s,]/.test(text[i])) i++;
+    if (i >= n) break;
+    const start = i;
+    const ch = text[i];
+    if (ch === '{' || ch === '[') {
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      let end = -1;
+      for (; i < n; i++) {
+        const c = text[i];
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (c === '\\') escaped = true;
+          else if (c === '"') inString = false;
+        } else if (c === '"') {
+          inString = true;
+        } else if (c === '{' || c === '[') {
+          depth++;
+        } else if (c === '}' || c === ']') {
+          depth--;
+          if (depth === 0) { end = i + 1; break; }
+        }
+      }
+      if (end < 0) return [];
+      try { values.push(JSON.parse(text.slice(start, end))); }
+      catch (e) { return []; }
+      i = end;
+    } else {
+      while (i < n && !/[\s,]/.test(text[i])) i++;
+      try { values.push(JSON.parse(text.slice(start, i))); }
+      catch (e) { return []; }
+    }
+  }
+  return values;
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+// 把各种日期值规范成 YYYY-MM-DD（兼容旧备份里的 ISO 时间 / 时间戳）
+function toDateKey(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value === 'string') {
+    const m = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) return value;
+    const d = new Date(value);
+    if (!isNaN(d.getTime())) {
+      const p = function (n) { return n < 10 ? '0' + n : String(n); };
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+    }
+    const head = value.match(/^(\d{4}-\d{2}-\d{2})/);
+    return head ? head[1] : '';
+  }
+  if (typeof value === 'number') {
+    const d = new Date(value);
+    if (!isNaN(d.getTime())) {
+      const p = function (n) { return n < 10 ? '0' + n : String(n); };
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+    }
+    return '';
+  }
+  if (isPlainObject(value) && value.$date !== undefined) return toDateKey(value.$date);
+  return '';
+}
+
+// 旧备份记录（答题记录）：有 noteId / correct / type=quiz_answer
+function looksLikeRecord(obj) {
+  return isPlainObject(obj) && (typeof obj.noteId === 'string' || typeof obj.correct === 'boolean' || obj.type === 'quiz_answer');
+}
+
+function looksLikeLearning(obj) {
+  return isPlainObject(obj) && obj.type !== 'quiz_answer' && obj.noteId === undefined &&
+    (obj.type === 'learning' || typeof obj.minutes === 'number');
+}
+
+// 知识卡片：有标题/正文/七维等字段且不是答题记录
+function looksLikeNote(obj) {
+  if (!isPlainObject(obj) || looksLikeRecord(obj)) return false;
+  return obj.title !== undefined || obj.sourceText !== undefined || obj.what !== undefined ||
+    obj.principle !== undefined || obj.reviewDate !== undefined || obj.categoryId !== undefined;
+}
+
+// 从任意结构（备份 wrapper / 数组 / NDJSON 数组 / 单条文档）收集 notes 与 records
+function collectImportPayload(parsed) {
+  const notes = [];
+  const records = [];
+  const learning = [];
+  let settings = null;
+  let dailyTask = null;
+
+  function addNote(raw) { if (isPlainObject(raw)) notes.push(raw); }
+  function addRecord(raw) { if (isPlainObject(raw)) records.push(raw); }
+  function addLearning(raw) { if (isPlainObject(raw)) learning.push(raw); }
+
+  function addContainer(obj) {
+    if (!isPlainObject(obj)) return;
+    if (isPlainObject(obj.web)) {
+      if (obj.web.settings) settings = obj.web.settings;
+      if (obj.web.dailyTask) dailyTask = obj.web.dailyTask;
+    }
+    if (Array.isArray(obj.notes)) obj.notes.forEach(addNote);
+    if (Array.isArray(obj.review_records)) obj.review_records.forEach(addRecord);
+    if (Array.isArray(obj.reviewRecords)) obj.reviewRecords.forEach(addRecord);
+    if (Array.isArray(obj.records)) obj.records.forEach(addRecord);
+    if (Array.isArray(obj.learning_records)) obj.learning_records.forEach(addLearning);
+    if (Array.isArray(obj.learningRecords)) obj.learningRecords.forEach(addLearning);
+    if (isPlainObject(obj.data)) addContainer(obj.data);
+  }
+
+  if (Array.isArray(parsed)) {
+    parsed.forEach(function (item) {
+      if (isPlainObject(item) && (item.format === 'pkm-backup' || item.data)) addContainer(item);
+      else if (looksLikeRecord(item)) addRecord(item);
+      else if (looksLikeLearning(item)) addLearning(item);
+      else if (looksLikeNote(item)) addNote(item);
+      else addContainer(item);
+    });
+  } else if (isPlainObject(parsed)) {
+    addContainer(parsed);
+    if (!notes.length && !records.length && !learning.length) {
+      if (looksLikeRecord(parsed)) addRecord(parsed);
+      else if (looksLikeLearning(parsed)) addLearning(parsed);
+      else if (looksLikeNote(parsed)) addNote(parsed);
+    }
+  }
+  return { notes, records, learning, settings, dailyTask };
+}
+
 // 导入：兼容「网页版导出」与「微信小程序备份」（data.notes / data.review_records）
+// 同时兼容：JSON 数组、NDJSON（每行一个 JSON）、多个拼接 JSON、单条知识/记录。
 function importJSON(text) {
-  const parsed = typeof text === 'string' ? JSON.parse(text) : text;
-  const data = (parsed && parsed.data) || {};
-  const notes = Array.isArray(data.notes) ? data.notes : [];
-  const records = Array.isArray(data.review_records) ? data.review_records : [];
+  const parsed = typeof text === 'string' ? parseImportText(text) : text;
+  const collected = collectImportPayload(parsed);
   const db = DB.blank();
-  db.notes = notes.map(function (raw) {
+  const seenNoteIds = {};
+  const seenRecordIds = {};
+  const seenLearningIds = {};
+  db.notes = collected.notes.map(function (raw) {
     const note = Object.assign({}, raw);
     if (!note.id && raw._id) note.id = String(raw._id);
     if (!note.id) note.id = DB.uid('n');
     note.id = String(note.id);
+    if (seenNoteIds[note.id]) note.id = DB.uid('n');
+    seenNoteIds[note.id] = true;
     if (!note.tags) note.tags = [];
     if (!note.reviewStatus) note.reviewStatus = 'unmastered';
-    if (!note.reviewDate) note.reviewDate = DB.addDays(DB.todayKey(), 3);
+    const reviewKey = toDateKey(note.reviewDate);
+    note.reviewDate = reviewKey || DB.addDays(DB.todayKey(), 3);
     if (!note.createdAt) note.createdAt = new Date().toISOString();
     if (!note.updatedAt) note.updatedAt = note.createdAt;
     note.status = note.status === 'draft' ? 'draft' : 'published';
     return note;
   });
-  db.records = records.map(function (raw) {
+  db.records = collected.records.map(function (raw) {
     const rec = Object.assign({}, raw);
     if (!rec.id && raw._id) rec.id = String(raw._id);
     if (!rec.id) rec.id = DB.uid('qr');
     rec.id = String(rec.id);
+    if (seenRecordIds[rec.id]) rec.id = DB.uid('qr');
+    seenRecordIds[rec.id] = true;
     rec.type = 'quiz_answer';
     return rec;
   });
-  if (parsed.web && parsed.web.settings) db.settings = parsed.web.settings;
-  if (parsed.web && parsed.web.dailyTask) db.dailyTask = parsed.web.dailyTask;
+  db.learning = collected.learning.map(function (raw) {
+    const rec = Object.assign({}, raw);
+    if (!rec.id && raw._id) rec.id = String(raw._id);
+    if (!rec.id) rec.id = DB.uid('lr');
+    rec.id = String(rec.id);
+    if (seenLearningIds[rec.id]) rec.id = DB.uid('lr');
+    seenLearningIds[rec.id] = true;
+    rec.type = 'learning';
+    rec.minutes = Math.max(0, Math.round(Number(rec.minutes || 0)));
+    rec.date = toDateKey(rec.date || rec.createdAt) || DB.todayKey();
+    return rec;
+  });
+  if (collected.settings) db.settings = Object.assign({}, db.settings, collected.settings);
+  if (collected.dailyTask) db.dailyTask = collected.dailyTask;
   db.seeded = true;
   DB.save(db);
-  return { notes: db.notes.length, records: db.records.length };
+  return { notes: db.notes.length, records: db.records.length, learning: db.learning.length };
 }
 
 // 清空本地数据
