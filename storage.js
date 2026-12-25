@@ -406,6 +406,7 @@ function importJSON(text) {
     if (seenNoteIds[note.id]) note.id = DB.uid('n');
     seenNoteIds[note.id] = true;
     if (!note.tags) note.tags = [];
+    note.tags = normalizeTags(note.tags);
     if (!note.reviewStatus) note.reviewStatus = 'unmastered';
     const reviewKey = toDateKey(note.reviewDate);
     note.reviewDate = reviewKey || DB.addDays(DB.todayKey(), 3);
