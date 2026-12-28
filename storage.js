@@ -218,6 +218,22 @@ function rejectRelation(noteId, otherNoteId) {
   return saveRelationMeta(noteId, otherNoteId, { status: 'rejected' }, { allowAiConfirmed: true });
 }
 
+function deleteRelation(noteId, otherNoteId) {
+  const db = DB.load();
+  const key = relationPairKey(noteId, otherNoteId);
+  const existing = db.relations.find(function (rel) {
+    return rel && relationPairKey(rel.fromId, rel.toId) === key;
+  }) || null;
+  if (existing) {
+    const index = db.relations.indexOf(existing);
+    if (index > -1) db.relations.splice(index, 1);
+  }
+  setNoteRelationId(db, noteId, otherNoteId, false);
+  setNoteRelationId(db, otherNoteId, noteId, false);
+  DB.save(db);
+  return Boolean(existing);
+}
+
 function updateRelationMeta(noteId, otherNoteId, patch) {
   const existing = findRelation(noteId, otherNoteId);
   if (!existing) throw new Error('关系不存在');

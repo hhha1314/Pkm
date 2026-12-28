@@ -21,6 +21,7 @@
     review: { tab: 'today', domainId: '', settingsOpen: false },
     briefReview: { tab: 'review', index: 0 },
     qa: { filterNoteId: '', formOpen: false, editingId: '', formNoteId: '' },
+    relation: { editorOpen: false, editingOtherId: '' },
     answer: null,
     edit: null,
     detail: { reviewOpen: false, customOpen: false, customDate: '', moreOpen: false, viewMode: 'full', briefEditorOpen: false },
@@ -207,6 +208,168 @@
   function qaField(inputId) {
     const el = document.getElementById(inputId);
     return el ? String(el.value || '') : '';
+  }
+  // ---- 知识关系展示/编辑辅助 ----
+  function relationTypeText(relation) {
+    return PKMRelationTypes.relationTypeLabel(relation && relation.relationType);
+  }
+  function relationSourceText(relation) {
+    return PKMRelationTypes.relationSourceLabel(relation && relation.source);
+  }
+  function relationRowsForNote(noteId) {
+    const note = getNote(noteId);
+    if (!note) return [];
+    const rows = [];
+    const seen = {};
+    listRelations().forEach(function (rel) {
+      if (!rel) return;
+      if (rel.fromId !== noteId && rel.toId !== noteId) return;
+      const otherId = rel.fromId === noteId ? rel.toId : rel.fromId;
+      if (!otherId || otherId === noteId) return;
+      const other = getNote(otherId);
+      if (!other) return;
+      const key = relationPairKey(noteId, otherId);
+      seen[key] = true;
+      rows.push({ rel: rel, other: other, otherId: otherId, virtual: false });
+    });
+    (Array.isArray(note.relatedIds) ? note.relatedIds : []).forEach(function (otherId) {
+      if (!otherId || otherId === noteId) return;
+      const key = relationPairKey(noteId, otherId);
+      if (seen[key]) return;
+      const other = getNote(otherId);
+      if (!other) return;
+      seen[key] = true;
+      rows.push({
+        rel: {
+          id: 'legacy_' + key,
+          fromId: noteId,
+          toId: otherId,
+          pairKey: key,
+          relationType: 'other',
+          description: '',
+          source: 'manual',
+          status: 'confirmed',
+          legacy: true
+        },
+        other: other,
+        otherId: otherId,
+        virtual: true
+      });
+    });
+    return rows;
+  }
+  function pendingRelationRows() {
+    const rows = [];
+    listRelations().forEach(function (rel) {
+      if (!rel || effectiveRelationStatus(rel) !== 'pending') return;
+      const from = getNote(rel.fromId);
+      const to = getNote(rel.toId);
+      if (!from || !to) return;
+      rows.push({ rel: rel, from: from, to: to });
+    });
+    return rows;
+  }
+  function relationTypeOptions(selected) {
+    return PKMRelationTypes.RELATION_TYPES.map(function (item) {
+      return '<option value="' + item.value + '"' + (item.value === selected ? ' selected' : '') + '>' + esc(item.label) + '</option>';
+    }).join('');
+  }
+  function relationAvailableTargets(noteId) {
+    const note = getNote(noteId);
+    if (!note) return [];
+    const related = Array.isArray(note.relatedIds) ? note.relatedIds : [];
+    return allNotes().filter(function (item) {
+      return item.id !== noteId && !findRelation(noteId, item.id) && related.indexOf(item.id) === -1;
+    }).sort(function (a, b) {
+      return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
+    });
+  }
+
+  function relationSectionHTML(note) {
+    const rows = relationRowsForNote(note.id);
+    const confirmed = rows.filter(function (row) {
+      return effectiveRelationStatus(row.rel) === 'confirmed';
+    });
+    const pending = rows.filter(function (row) {
+      return effectiveRelationStatus(row.rel) === 'pending';
+    });
+    const confirmedHtml = confirmed.length
+      ? confirmed.map(function (row) {
+        const rel = row.rel;
+        const legacy = rel.legacy || (rel.relationType === undefined && rel.source === undefined && rel.status === undefined);
+        const desc = String(rel.description || '').trim();
+        return '<div class="relation-row">' +
+          '<div class="relation-row__main" data-action="open-note" data-id="' + esc(row.otherId) + '">' +
+          '<div class="relation-row__title">' + esc(row.other.title || '未命名知识') + '</div>' +
+          '<div class="relation-row__meta"><span class="relation-type-badge">' + esc(relationTypeText(rel)) + '</span>' +
+          (legacy ? '<span class="relation-history">历史关联</span>' : '<span class="relation-source">' + esc(relationSourceText(rel)) + '</span>') +
+          '</div>' +
+          (desc ? '<div class="relation-row__desc">' + esc(desc) + '</div>' : '<div class="relation-row__desc is-empty">暂无关系说明</div>') +
+          '</div>' +
+          '<button class="relation-edit-btn" data-action="open-relation-editor" data-other-id="' + esc(row.otherId) + '">编辑</button>' +
+          '</div>';
+      }).join('')
+      : '<div class="relation-empty">还没有正式关联知识。可以把相关、对比、应用的知识连起来。</div>';
+    const pendingHtml = pending.length
+      ? '<div class="relation-pending-block">' +
+        '<div class="relation-pending-head"><span>待确认建议</span><span class="relation-pending-count">' + pending.length + ' 条</span></div>' +
+        pending.map(function (row) {
+          const desc = String(row.rel.description || '').trim();
+          return '<div class="relation-pending-row">' +
+            '<div class="relation-pending-row__title">' + esc(note.title || '未命名知识') + ' ↔ ' + esc(row.other.title || '未命名知识') + '</div>' +
+            '<div class="relation-pending-row__meta">' + esc(relationTypeText(row.rel)) + ' · AI 建议</div>' +
+            (desc ? '<div class="relation-pending-row__desc">' + esc(desc) + '</div>' : '') +
+            '<div class="relation-pending-row__actions">' +
+            '<button class="primary-btn relation-pending-btn" data-action="relation-confirm" data-from-id="' + esc(note.id) + '" data-to-id="' + esc(row.otherId) + '">确认</button>' +
+            '<button class="ghost-btn relation-pending-btn" data-action="relation-reject" data-from-id="' + esc(note.id) + '" data-to-id="' + esc(row.otherId) + '">拒绝</button>' +
+            '</div></div>';
+        }).join('') + '</div>'
+      : '';
+    return '<div class="detail-block relation-block card">' +
+      '<div class="block-title block-title--row"><span>关联知识</span>' +
+      '<button class="relation-add-btn" data-action="open-relation-editor">+ 新增关联</button></div>' +
+      confirmedHtml + pendingHtml + '</div>';
+  }
+
+  function relationEditorSheetHTML(note) {
+    if (!state.relation.editorOpen) return '';
+    const editingOtherId = state.relation.editingOtherId || '';
+    const editingRow = editingOtherId
+      ? relationRowsForNote(note.id).filter(function (row) { return row.otherId === editingOtherId; })[0]
+      : null;
+    const target = editingOtherId ? getNote(editingOtherId) : null;
+    if (editingOtherId && (!target || !editingRow)) return '';
+    const current = editingRow ? editingRow.rel : null;
+    const relationType = current && PKMRelationTypes.isValidRelationType(current.relationType)
+      ? current.relationType
+      : PKMRelationTypes.DEFAULT_RELATION_TYPE;
+    const description = current ? String(current.description || '') : '';
+    let targetHtml = '';
+    if (editingOtherId) {
+      targetHtml = '<div class="relation-target"><span>关联知识</span><strong>' + esc(target.title || '未命名知识') + '</strong></div>';
+    } else {
+      const targets = relationAvailableTargets(note.id);
+      targetHtml = '<div class="relation-field"><div class="relation-field__label">关联知识</div>' +
+        '<select class="qa-input" id="relation-other-select">' +
+        targets.map(function (item) {
+          return '<option value="' + esc(item.id) + '">' + esc(item.title || '未命名知识') + '</option>';
+        }).join('') + '</select></div>';
+    }
+    return '<div class="sheet-mask" data-mask="relation"><div class="sheet relation-sheet"><div class="sheet-handle"></div>' +
+      '<div class="sheet-head"><div><div class="sheet-title">' + (editingOtherId ? '编辑关联' : '新增关联') + '</div>' +
+      '<div class="sheet-subtitle">只编辑关系类型和说明，不影响知识内容</div></div>' +
+      '<div class="sheet-close" data-action="close-relation-editor">×</div></div>' +
+      '<div class="relation-sheet-body">' + targetHtml +
+      '<div class="relation-field"><div class="relation-field__label">关系类型</div>' +
+      '<select class="qa-input" id="relation-type-select">' + relationTypeOptions(relationType) + '</select></div>' +
+      '<div class="relation-field"><div class="relation-field__label">关系说明</div>' +
+      '<textarea class="qa-textarea" id="relation-description" rows="4" placeholder="这两条知识为什么有关联？">' + esc(description) + '</textarea></div>' +
+      '</div>' +
+      '<div class="sheet-actions">' +
+      (editingOtherId ? '<button class="ghost-btn relation-delete-btn" data-action="relation-delete">删除关联</button>' : '') +
+      '<button class="ghost-btn" data-action="close-relation-editor">取消</button>' +
+      '<button class="primary-btn" data-action="relation-save">' + (editingOtherId ? '保存修改' : '保存关联') + '</button></div>' +
+      '<div class="safe-spacer"></div></div></div>';
   }
   function calcStreak() {
     const dates = {};
@@ -428,6 +591,7 @@
     else if (state.route === 'review') html = renderReview();
     else if (state.route === 'brief-review') html = renderBriefReview();
     else if (state.route === 'qa-records') html = renderQaRecords();
+    else if (state.route === 'pending-relations') html = renderPendingRelations();
     else if (state.route === 'answer') html = renderAnswer();
     else if (state.route === 'note-edit') html = renderNoteEdit();
     else if (state.route === 'note-detail') html = renderNoteDetail();
@@ -933,6 +1097,7 @@
     const masteredCount = masteredNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
     const briefCount = briefReviewNotes().length;
     const qaCount = listQaRecords().length;
+    const pendingRelationCount = pendingRelationRows().length;
     const tab = state.review.tab;
     const counts = { practice: poolAll.length, today: daily.total, wrong: wrongCount, overdue: overdueCount, mastered: masteredCount };
     const tabs = [
@@ -1039,12 +1204,47 @@
       '<div class="brief-entry__body"><div class="brief-entry__title">主观问答训练记录</div>' +
       '<div class="brief-entry__desc">记录豆包训练结果' + (qaCount ? '（' + qaCount + ' 条）' : '') + '；独立于正式复习</div></div>' +
       '<div class="chevron-right"></div></div>' +
+      '<div class="brief-entry card" data-action="open-pending-relations">' +
+      '<div class="brief-entry__icon">🔗</div>' +
+      '<div class="brief-entry__body"><div class="brief-entry__title">待确认知识关联</div>' +
+      '<div class="brief-entry__desc">AI 建议需确认后才进入正式关联' + (pendingRelationCount ? '（' + pendingRelationCount + ' 条）' : '') + '</div></div>' +
+      '<div class="chevron-right"></div></div>' +
       '<div class="domain-scroll"><div class="domain-list">' + domainChips + '</div></div>' +
       '<div class="tab-scroll"><div class="tab-list">' + tabHtml + '</div></div>' +
       content +
       '</div>' +
       settingsSheet +
       '</div>';
+  }
+
+  // ---------------- 待确认知识关联 ----------------
+  function renderPendingRelations() {
+    const rows = pendingRelationRows();
+    const content = rows.length
+      ? rows.map(function (row) {
+        const rel = row.rel;
+        const desc = String(rel.description || '').trim();
+        return '<div class="card relation-pending-card">' +
+          '<div class="relation-pending-card__head"><span class="relation-pending-card__badge">AI 建议</span>' +
+          '<span class="relation-pending-card__status">待确认</span></div>' +
+          '<div class="relation-pending-card__title">' +
+          '<span data-action="open-note" data-id="' + esc(row.from.id) + '">' + esc(row.from.title || '未命名知识') + '</span>' +
+          '<span class="relation-pending-card__arrow">↔</span>' +
+          '<span data-action="open-note" data-id="' + esc(row.to.id) + '">' + esc(row.to.title || '未命名知识') + '</span>' +
+          '</div>' +
+          '<div class="relation-pending-card__meta">' + esc(relationTypeText(rel)) + ' · ' + esc(relationSourceText(rel)) + '</div>' +
+          (desc ? '<div class="relation-pending-card__desc">' + esc(desc) + '</div>' : '') +
+          '<div class="relation-pending-card__actions">' +
+          '<button class="primary-btn relation-pending-btn" data-action="relation-confirm" data-from-id="' + esc(row.from.id) + '" data-to-id="' + esc(row.to.id) + '">确认关联</button>' +
+          '<button class="ghost-btn relation-pending-btn" data-action="relation-reject" data-from-id="' + esc(row.from.id) + '" data-to-id="' + esc(row.to.id) + '">拒绝</button>' +
+          '</div></div>';
+      }).join('')
+      : emptyStateHTML({ title: '没有待确认的关联建议', desc: 'AI 提出的关联会先停在这里，只有你确认后才会进入正式关联。', actionText: '返回', action: 'back', icon: 'search' });
+    return '<div class="pkm-page" id="view-pending-relations">' +
+      pageHeader('待确认知识关联', { back: true }) +
+      '<div class="page-content relation-pending-page">' +
+      '<div class="relation-pending-intro">这里只显示尚未确认的 AI 建议。确认后才会写入正式关联和 relatedIds；拒绝会保留历史状态记录。</div>' +
+      content + '</div></div>';
   }
 
   // ---------------- 精简知识复习 ----------------
@@ -1762,12 +1962,13 @@
           sourceHtml +
           groups + tagsHtml
         : briefViewHtml) +
+      relationSectionHTML(note) +
       '<div class="detail-footnote">最后更新：' + esc(updatedText || createdText) + '</div>' +
       '<div class="detail-bottom-space"></div>' +
       '</div>' +
       '<div class="detail-footer"><button class="ghost-btn detail-footer__edit" data-action="edit-note">编辑</button>' +
       '<button class="primary-btn detail-footer__review" data-action="open-review-sheet">开始复习</button></div>' +
-      reviewSheet + moreSheet + briefEditorSheet +
+      reviewSheet + moreSheet + briefEditorSheet + relationEditorSheetHTML(note) +
       '</div>';
   }
   function rateNoteStatus(rating) {
@@ -2052,6 +2253,9 @@
         state.qa.formNoteId = '';
         goSub('qa-records', {});
         return;
+      case 'open-pending-relations':
+        goSub('pending-relations', {});
+        return;
       case 'qa-open-note': {
         const id = el.dataset.id || '';
         state.qa.filterNoteId = id;
@@ -2241,6 +2445,8 @@
       case 'open-note':
         state.detail.viewMode = 'full';
         state.detail.briefEditorOpen = false;
+        state.relation.editorOpen = false;
+        state.relation.editingOtherId = '';
         goSub('note-detail', { id: el.dataset.id });
         return;
       case 'edit-note':
@@ -2292,6 +2498,100 @@
       case 'copy-doubao-deep':
         copyDoubao('deep');
         return;
+      case 'open-relation-editor': {
+        const noteId = state.params && state.params.id;
+        if (!noteId) return;
+        const otherId = el.dataset.otherId || '';
+        if (otherId) {
+          const row = relationRowsForNote(noteId).filter(function (item) { return item.otherId === otherId; })[0];
+          if (!row) { toast('这条关联已不存在'); return; }
+        } else if (!relationAvailableTargets(noteId).length) {
+          toast('没有可新增的关联知识');
+          return;
+        }
+        state.relation.editorOpen = true;
+        state.relation.editingOtherId = otherId;
+        render();
+        return;
+      }
+      case 'close-relation-editor':
+        state.relation.editorOpen = false;
+        state.relation.editingOtherId = '';
+        render();
+        return;
+      case 'relation-save': {
+        const noteId = state.params && state.params.id;
+        if (!noteId) return;
+        const editingOtherId = state.relation.editingOtherId || '';
+        const select = document.getElementById('relation-other-select');
+        const otherId = editingOtherId || (select ? select.value : '');
+        if (!otherId) { toast('请选择要关联的知识'); return; }
+        const relationType = qaField('relation-type-select') || 'other';
+        const description = qaField('relation-description');
+        try {
+          const existing = findRelation(noteId, otherId);
+          if (editingOtherId && existing && effectiveRelationStatus(existing) === 'confirmed') {
+            updateRelationMeta(noteId, otherId, { relationType: relationType, description: description });
+          } else if (existing && effectiveRelationStatus(existing) === 'confirmed') {
+            updateRelationMeta(noteId, otherId, { relationType: relationType, description: description });
+          } else if (existing) {
+            // 用户在详情页手动补录已有 pending/rejected 配对时，视为用户明确确认。
+            saveRelationMeta(noteId, otherId, {
+              relationType: relationType,
+              description: description,
+              source: 'manual',
+              status: 'confirmed'
+            }, { allowAiConfirmed: true });
+          } else {
+            saveRelationMeta(noteId, otherId, { relationType: relationType, description: description });
+          }
+          state.relation.editorOpen = false;
+          state.relation.editingOtherId = '';
+          render();
+          toast(editingOtherId ? '关联已修改' : '关联已保存');
+        } catch (err) {
+          toast((err && err.message) || '保存关联失败');
+        }
+        return;
+      }
+      case 'relation-delete': {
+        const noteId = state.params && state.params.id;
+        const otherId = state.relation.editingOtherId || '';
+        if (!noteId || !otherId) return;
+        if (typeof window.confirm === 'function' && !window.confirm('确定删除这条关联吗？')) return;
+        deleteRelation(noteId, otherId);
+        state.relation.editorOpen = false;
+        state.relation.editingOtherId = '';
+        render();
+        toast('关联已删除');
+        return;
+      }
+      case 'relation-confirm': {
+        const fromId = el.dataset.fromId || '';
+        const toId = el.dataset.toId || '';
+        if (!fromId || !toId) return;
+        try {
+          confirmRelation(fromId, toId);
+          render();
+          toast('关联已确认');
+        } catch (err) {
+          toast((err && err.message) || '确认关联失败');
+        }
+        return;
+      }
+      case 'relation-reject': {
+        const fromId = el.dataset.fromId || '';
+        const toId = el.dataset.toId || '';
+        if (!fromId || !toId) return;
+        try {
+          rejectRelation(fromId, toId);
+          render();
+          toast('已拒绝这条建议');
+        } catch (err) {
+          toast((err && err.message) || '拒绝关联失败');
+        }
+        return;
+      }
       case 'open-review-sheet':
         state.detail.reviewOpen = true; state.detail.customOpen = false;
         state.detail.customDate = '';
@@ -2363,6 +2663,7 @@
     else if (mask === 'review') { state.detail.reviewOpen = false; state.detail.customOpen = false; }
     else if (mask === 'more') state.detail.moreOpen = false;
     else if (mask === 'brief') state.detail.briefEditorOpen = false;
+    else if (mask === 'relation') { state.relation.editorOpen = false; state.relation.editingOtherId = ''; }
     else if (mask === 'qa') { state.qa.formOpen = false; state.qa.editingId = ''; }
     render({ keepScroll: true });
     return true;
