@@ -7,6 +7,7 @@ const DB = (function () {
       version: 1,
       notes: [],
       records: [],
+      briefRecords: [],
       learning: [],
       settings: { dailyCount: DEFAULT_DAILY_COUNT },
       dailyTask: null,
@@ -23,6 +24,7 @@ const DB = (function () {
       Object.assign(base, data);
       base.notes = Array.isArray(base.notes) ? base.notes : [];
       base.records = Array.isArray(base.records) ? base.records : [];
+      base.briefRecords = Array.isArray(base.briefRecords) ? base.briefRecords : [];
       base.learning = Array.isArray(base.learning) ? base.learning : [];
       base.settings = Object.assign({ dailyCount: DEFAULT_DAILY_COUNT }, base.settings || {});
       return base;
@@ -159,6 +161,7 @@ function deleteNote(id) {
   const db = DB.load();
   db.notes = db.notes.filter(n => n.id !== id);
   db.records = db.records.filter(r => r.noteId !== id);
+  db.briefRecords = db.briefRecords.filter(r => r.noteId !== id);
   DB.save(db);
 }
 
@@ -187,6 +190,21 @@ function listRecords() {
 function addRecord(rec) {
   const db = DB.load();
   db.records.push(Object.assign({ id: DB.uid('qr'), type: 'quiz_answer', createdAt: new Date().toISOString() }, rec));
+  DB.save(db);
+}
+
+// ---------- 精简知识复习记录（独立数组，type=brief_review，不影响正式复习）----------
+function listBriefRecords() {
+  return DB.load().briefRecords;
+}
+
+function addBriefRecord(rec) {
+  const db = DB.load();
+  db.briefRecords.push(Object.assign({
+    id: DB.uid('br'),
+    type: 'brief_review',
+    createdAt: new Date().toISOString()
+  }, rec));
   DB.save(db);
 }
 
@@ -239,11 +257,13 @@ function exportJSON() {
     summary: {
       notes: db.notes.length,
       reviewRecords: db.records.length,
+      briefReviewRecords: db.briefRecords.length,
       learningRecords: db.learning.length
     },
     data: {
       notes: db.notes.map(cleanForExport),
       review_records: db.records.map(cleanForExport),
+      brief_review_records: db.briefRecords.map(cleanForExport),
       learning_records: db.learning.map(cleanForExport)
     },
     web: {
@@ -364,7 +384,13 @@ function toDateKey(value) {
 
 // 旧备份记录（答题记录）：有 noteId / correct / type=quiz_answer
 function looksLikeRecord(obj) {
-  return isPlainObject(obj) && (typeof obj.noteId === 'string' || typeof obj.correct === 'boolean' || obj.type === 'quiz_answer');
+  return isPlainObject(obj) && obj.type !== 'brief_review' &&
+    (typeof obj.noteId === 'string' || typeof obj.correct === 'boolean' || obj.type === 'quiz_answer');
+}
+
+// 精简复习记录：独立类型，不能混入正式答题记录
+function looksLikeBriefRecord(obj) {
+  return isPlainObject(obj) && (obj.type === 'brief_review' || obj.briefRating !== undefined);
 }
 
 function looksLikeLearning(obj) {
@@ -383,12 +409,18 @@ function looksLikeNote(obj) {
 function collectImportPayload(parsed) {
   const notes = [];
   const records = [];
+  const briefRecords = [];
   const learning = [];
   let settings = null;
   let dailyTask = null;
 
   function addNote(raw) { if (isPlainObject(raw)) notes.push(raw); }
-  function addRecord(raw) { if (isPlainObject(raw)) records.push(raw); }
+  function addBrief(raw) { if (isPlainObject(raw)) briefRecords.push(raw); }
+  function addRecord(raw) {
+    if (!isPlainObject(raw)) return;
+    if (raw.type === 'brief_review') addBrief(raw);
+    else records.push(raw);
+  }
   function addLearning(raw) { if (isPlainObject(raw)) learning.push(raw); }
 
   function addContainer(obj) {
@@ -401,6 +433,9 @@ function collectImportPayload(parsed) {
     if (Array.isArray(obj.review_records)) obj.review_records.forEach(addRecord);
     if (Array.isArray(obj.reviewRecords)) obj.reviewRecords.forEach(addRecord);
     if (Array.isArray(obj.records)) obj.records.forEach(addRecord);
+    if (Array.isArray(obj.brief_review_records)) obj.brief_review_records.forEach(addBrief);
+    if (Array.isArray(obj.briefReviewRecords)) obj.briefReviewRecords.forEach(addBrief);
+    if (Array.isArray(obj.briefRecords)) obj.briefRecords.forEach(addBrief);
     if (Array.isArray(obj.learning_records)) obj.learning_records.forEach(addLearning);
     if (Array.isArray(obj.learningRecords)) obj.learningRecords.forEach(addLearning);
     if (isPlainObject(obj.data)) addContainer(obj.data);
@@ -409,6 +444,7 @@ function collectImportPayload(parsed) {
   if (Array.isArray(parsed)) {
     parsed.forEach(function (item) {
       if (isPlainObject(item) && (item.format === 'pkm-backup' || item.data)) addContainer(item);
+      else if (looksLikeBriefRecord(item)) addBrief(item);
       else if (looksLikeRecord(item)) addRecord(item);
       else if (looksLikeLearning(item)) addLearning(item);
       else if (looksLikeNote(item)) addNote(item);
@@ -416,13 +452,14 @@ function collectImportPayload(parsed) {
     });
   } else if (isPlainObject(parsed)) {
     addContainer(parsed);
-    if (!notes.length && !records.length && !learning.length) {
-      if (looksLikeRecord(parsed)) addRecord(parsed);
+    if (!notes.length && !records.length && !briefRecords.length && !learning.length) {
+      if (looksLikeBriefRecord(parsed)) addBrief(parsed);
+      else if (looksLikeRecord(parsed)) addRecord(parsed);
       else if (looksLikeLearning(parsed)) addLearning(parsed);
       else if (looksLikeNote(parsed)) addNote(parsed);
     }
   }
-  return { notes, records, learning, settings, dailyTask };
+  return { notes, records, briefRecords, learning, settings, dailyTask };
 }
 
 // 导入：兼容「网页版导出」与「微信小程序备份」（data.notes / data.review_records）
@@ -433,6 +470,7 @@ function importJSON(text) {
   const db = DB.blank();
   const seenNoteIds = {};
   const seenRecordIds = {};
+  const seenBriefIds = {};
   const seenLearningIds = {};
   db.notes = collected.notes.map(function (raw) {
     const note = Object.assign({}, raw);
@@ -461,6 +499,19 @@ function importJSON(text) {
     rec.type = 'quiz_answer';
     return rec;
   });
+  db.briefRecords = collected.briefRecords.map(function (raw) {
+    const rec = Object.assign({}, raw);
+    if (!rec.id && raw._id) rec.id = String(raw._id);
+    if (!rec.id) rec.id = DB.uid('br');
+    rec.id = String(rec.id);
+    if (seenBriefIds[rec.id]) rec.id = DB.uid('br');
+    seenBriefIds[rec.id] = true;
+    rec.type = 'brief_review';
+    rec.noteId = String(rec.noteId || '');
+    rec.rating = ['understood', 'reinforce', 'not_understood'].indexOf(rec.rating) > -1 ? rec.rating : 'understood';
+    if (!rec.createdAt) rec.createdAt = new Date().toISOString();
+    return rec;
+  });
   db.learning = collected.learning.map(function (raw) {
     const rec = Object.assign({}, raw);
     if (!rec.id && raw._id) rec.id = String(raw._id);
@@ -477,7 +528,12 @@ function importJSON(text) {
   if (collected.dailyTask) db.dailyTask = collected.dailyTask;
   db.seeded = true;
   DB.save(db);
-  return { notes: db.notes.length, records: db.records.length, learning: db.learning.length };
+  return {
+    notes: db.notes.length,
+    records: db.records.length,
+    briefRecords: db.briefRecords.length,
+    learning: db.learning.length
+  };
 }
 
 // 清空本地数据

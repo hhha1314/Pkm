@@ -19,6 +19,7 @@
       logDate: DB.todayKey()
     },
     review: { tab: 'today', domainId: '', settingsOpen: false },
+    briefReview: { tab: 'review', index: 0 },
     answer: null,
     edit: null,
     detail: { reviewOpen: false, customOpen: false, customDate: '', moreOpen: false, viewMode: 'full', briefEditorOpen: false },
@@ -173,6 +174,20 @@
       placeholder: '用一句话概括这条知识', value: String((brief && brief.summary) || '')
     });
     return fields;
+  }
+  const BRIEF_RATINGS = [
+    { value: 'understood', label: '已理解', color: '#10B981', softColor: '#E8F8F1' },
+    { value: 'reinforce', label: '还需巩固', color: '#F59E0B', softColor: '#FFF5E5' },
+    { value: 'not_understood', label: '尚未理解', color: '#EF4444', softColor: '#FDECEC' }
+  ];
+  function briefRatingLabel(value) {
+    const found = BRIEF_RATINGS.filter(function (r) { return r.value === value; })[0];
+    return found ? found.label : '未标记';
+  }
+  function briefReviewNotes() {
+    return publishedNotes()
+      .filter(function (n) { return hasBriefContent(n.brief); })
+      .sort(function (a, b) { return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime(); });
   }
   function calcStreak() {
     const dates = {};
@@ -392,6 +407,7 @@
     else if (state.route === 'learning') html = renderLearning();
     else if (state.route === 'profile') html = renderProfile();
     else if (state.route === 'review') html = renderReview();
+    else if (state.route === 'brief-review') html = renderBriefReview();
     else if (state.route === 'answer') html = renderAnswer();
     else if (state.route === 'note-edit') html = renderNoteEdit();
     else if (state.route === 'note-detail') html = renderNoteDetail();
@@ -895,6 +911,7 @@
     const wrongCount = wrongBookCount();
     const overdueCount = overdueNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
     const masteredCount = masteredNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
+    const briefCount = briefReviewNotes().length;
     const tab = state.review.tab;
     const counts = { practice: poolAll.length, today: daily.total, wrong: wrongCount, overdue: overdueCount, mastered: masteredCount };
     const tabs = [
@@ -991,12 +1008,109 @@
       '<div class="quiz-progress"><div class="quiz-progress__bar" style="width:' + dailyPercent + '%;"></div></div>' +
       '<div class="quiz-hero__foot"><span>正确率 ' + daily.accuracy + '%</span><span>错题本 ' + wrongCount + ' 题</span>' + (daily.status === 'completed' ? '<span>今日已完成</span>' : '') + '</div>' +
       '</div>' +
+      '<div class="brief-entry card" data-action="open-brief-review">' +
+      '<div class="brief-entry__icon">✂️</div>' +
+      '<div class="brief-entry__body"><div class="brief-entry__title">精简知识复习</div>' +
+      '<div class="brief-entry__desc">只看已填写精简知识的知识' + (briefCount ? '（' + briefCount + ' 条）' : '') + '；独立记录，不影响正式复习</div></div>' +
+      '<div class="chevron-right"></div></div>' +
       '<div class="domain-scroll"><div class="domain-list">' + domainChips + '</div></div>' +
       '<div class="tab-scroll"><div class="tab-list">' + tabHtml + '</div></div>' +
       content +
       '</div>' +
       settingsSheet +
       '</div>';
+  }
+
+  // ---------------- 精简知识复习 ----------------
+  function briefGroupsHTML(brief) {
+    return DIMENSION_GROUPS.map(function (g) {
+      const dims = DIMENSIONS.filter(function (d) { return d.group === g.key; }).map(function (d) {
+        const val = String((brief && brief[d.key]) || '');
+        return '<div class="detail-section card' + (val.trim() ? '' : ' is-empty') + '" style="border-left-color:' + (val.trim() ? d.color : '#E5EAF2') + ';">' +
+          '<div class="detail-section__head"><div class="detail-section__badge" style="background:' + d.softColor + ';color:' + d.color + ';">' + esc(d.label) + '</div>' +
+          '<div class="detail-section__name">' + esc(d.name) + '</div>' +
+          (val.trim() ? '' : '<div class="detail-section__empty">待补充</div>') + '</div>' +
+          (val.trim() ? '<div class="detail-section__content">' + esc(val) + '</div>' : '<div class="detail-section__placeholder">精简内容待补充</div>') + '</div>';
+      }).join('');
+      return '<div class="detail-group"><div class="detail-group__head"><div class="detail-group__title">' + esc(g.label) + '</div><div class="detail-group__line"></div></div>' + dims + '</div>';
+    }).join('');
+  }
+
+  function renderBriefReview() {
+    const tab = state.briefReview.tab === 'history' ? 'history' : 'review';
+    const notes = briefReviewNotes();
+    const rawIndex = Number(state.briefReview.index) || 0;
+    const index = Math.max(0, Math.min(rawIndex, notes.length));
+    const finished = notes.length > 0 && index >= notes.length;
+    const current = !finished && notes[index] ? notes[index] : null;
+    const tabsHtml = '<div class="brief-review-tabs">' +
+      '<div class="brief-review-tab' + (tab === 'review' ? ' is-active' : '') + '" data-action="brief-review-tab" data-tab="review">精简复习</div>' +
+      '<div class="brief-review-tab' + (tab === 'history' ? ' is-active' : '') + '" data-action="brief-review-tab" data-tab="history">复习历史</div>' +
+      '</div>';
+
+    let body = '';
+    if (tab === 'review') {
+      if (current) {
+        const domain = getDomain(current.categoryId);
+        const brief = current.brief || {};
+        const summary = String(brief.summary || '');
+        body = '<div class="brief-review-progress"><span>第 ' + (index + 1) + ' / ' + notes.length + ' 条</span><span>只看已填写精简知识的知识</span></div>' +
+          '<div class="brief-review-hero card">' +
+          '<div class="brief-review-hero__domain" style="background:' + domain.color + ';">' + esc(domain.name) + '</div>' +
+          '<div class="brief-review-hero__title">' + esc(current.title || '未命名知识') + '</div>' +
+          '<div class="brief-review-hero__label">精简知识</div></div>' +
+          '<div class="brief-review-content">' + briefGroupsHTML(brief) +
+          (summary.trim() ? '<div class="brief-summary"><div class="brief-summary__label">一句话总结</div><div class="brief-summary__text">' + esc(summary) + '</div></div>' : '') +
+          '</div>' +
+          '<div class="brief-review-viewfull"><button class="ghost-btn" data-action="open-note" data-id="' + esc(current.id) + '">查看完整知识</button></div>' +
+          '<div class="brief-review-mark"><div class="brief-review-mark__title">这次精简复习感觉如何？</div>' +
+          '<div class="brief-review-mark__desc">只记录精简复习，不影响正式复习计划</div>' +
+          '<div class="brief-review-mark__actions">' + BRIEF_RATINGS.map(function (item) {
+            return '<div class="brief-review-rating" style="border-color:' + item.color + ';" data-action="brief-review-mark" data-rating="' + item.value + '">' +
+              '<div class="brief-review-rating__dot" style="background:' + item.color + ';"></div>' +
+              '<div class="brief-review-rating__label" style="color:' + item.color + ';">' + esc(item.label) + '</div></div>';
+          }).join('') + '</div></div>';
+      } else if (finished) {
+        body = '<div class="brief-review-done card"><div class="brief-review-done__icon">✓</div>' +
+          '<div class="brief-review-done__title">本轮精简复习完成</div>' +
+          '<div class="brief-review-done__desc">已经复习完 ' + notes.length + ' 条精简知识</div>' +
+          '<div class="brief-review-done__actions">' +
+          '<button class="ghost-btn" data-action="brief-review-restart">再复习一轮</button>' +
+          '<button class="primary-btn" data-action="brief-review-tab" data-tab="history">查看复习历史</button>' +
+          '</div></div>';
+      } else {
+        body = emptyStateHTML({
+          title: '还没有精简知识',
+          desc: '先在知识详情里创建精简知识，再回来做精简复习。',
+          actionText: '去知识库', action: 'go-library-tab', icon: 'review'
+        });
+      }
+    } else {
+      const history = listBriefRecords().slice().sort(function (a, b) {
+        return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+      });
+      if (history.length) {
+        body = history.map(function (record) {
+          const note = record.noteId ? getNote(record.noteId) : null;
+          const title = record.title || (note && note.title) || '未命名知识';
+          const domainName = record.domainName || (note ? getDomain(note.categoryId).name : '');
+          return '<div class="brief-history-card card" data-action="open-note" data-id="' + esc(record.noteId || '') + '">' +
+            '<div class="brief-history-card__head"><span class="brief-history-card__title">' + esc(title) + '</span>' +
+            '<span class="brief-history-card__rating">' + esc(briefRatingLabel(record.rating)) + '</span></div>' +
+            '<div class="brief-history-card__meta">' + esc(domainName) + ' · ' + esc(formatDateTime(record.createdAt)) + '</div></div>';
+        }).join('');
+      } else {
+        body = emptyStateHTML({
+          title: '还没有精简复习记录',
+          desc: '在「精简复习」里完成一次标记后，就会记录在这里。',
+          icon: 'review'
+        });
+      }
+    }
+
+    return '<div class="pkm-page" id="view-brief-review">' +
+      pageHeader('精简知识复习', { back: true }) +
+      '<div class="page-content brief-review-page">' + tabsHtml + body + '</div></div>';
   }
 
   // ---------------- 答题 ----------------
@@ -1482,6 +1596,15 @@
       '<div class="detail-mode-switch__item' + (viewMode === 'full' ? ' is-active' : '') + '" data-action="switch-detail-mode" data-mode="full">完整知识</div>' +
       '<div class="detail-mode-switch__item' + (viewMode === 'brief' ? ' is-active' : '') + '" data-action="switch-detail-mode" data-mode="brief">精简知识</div>' +
       '</div>' +
+      '<div class="doubao-card card">' +
+      '<div class="doubao-card__head"><div><div class="doubao-card__title">豆包主观问答训练</div>' +
+      '<div class="doubao-card__desc">复制训练内容后粘贴到豆包 App 开始训练</div></div>' +
+      '<div class="doubao-card__badge">手动复制</div></div>' +
+      '<div class="doubao-card__actions">' +
+      '<button class="ghost-btn doubao-card__btn" data-action="copy-doubao-quick">复制快速训练</button>' +
+      '<button class="primary-btn doubao-card__btn" data-action="copy-doubao-deep">复制深度训练</button>' +
+      '</div>' +
+      '<div class="doubao-card__hint">复制训练内容 → 打开手机豆包 App → 粘贴发送 → 开始训练</div></div>' +
       (viewMode === 'full'
         ? '<div class="detail-quick"><div class="quick-action" data-action="open-review-sheet">' +
           '<div class="quick-action__icon quick-action__icon--review">◷</div>' +
@@ -1522,6 +1645,7 @@
   function renderBackup() {
     const notes = allNotes();
     const records = listRecords();
+    const briefRecords = listBriefRecords();
     const learning = listLearning();
     const settings = getSettings();
     const lastExport = settings.lastExportAt ? formatDateTime(settings.lastExportAt) : '尚未导出';
@@ -1541,8 +1665,8 @@
       '<div class="section-head backup-list-head"><div><div class="section-title">当前本地数据</div><div class="section-subtitle">最近导出时间：' + esc(lastExport) + '</div></div></div>' +
       '<div class="backup-item card"><div class="backup-item__head"><div class="backup-item__icon">JSON</div>' +
       '<div class="backup-item__meta"><div class="backup-item__date">' + notes.length + ' 条知识 · ' + records.length + ' 条答题记录</div>' +
-      '<div class="backup-item__sub">' + learning.length + ' 条学习时长记录</div>' +
-      '<div class="backup-item__sub">导出格式：PKM JSON v1（含 data.notes / data.review_records / data.learning_records）</div></div></div></div>' +
+      '<div class="backup-item__sub">' + briefRecords.length + ' 条精简复习记录 · ' + learning.length + ' 条学习时长记录</div>' +
+      '<div class="backup-item__sub">导出格式：PKM JSON v1（含 data.notes / data.review_records / data.brief_review_records / data.learning_records）</div></div></div></div>' +
       '<input class="import-file-hidden" id="import-file" type="file" accept=".json,.jsonl,.ndjson,.txt,application/json">' +
       '<div class="card help-card"><div class="help-card__head" data-action="toggle-backup-help">' +
       '<div class="help-card__title">备份与恢复说明</div><div class="help-card__toggle">' + (helpOpen ? '收起' : '展开') + '</div></div>' +
@@ -1578,10 +1702,12 @@
     reader.onload = function () {
       try {
         const res = importJSON(String(reader.result || ''));
-        if (!res.notes && !res.records && !res.learning) {
+        if (!res.notes && !res.records && !res.briefRecords && !res.learning) {
           alert('文件已解析，但未识别到知识或答题记录。\n请确认文件为 PKM 备份/导出，或「每行一条 JSON」的笔记导出文件。');
         } else {
-          alert('导入成功：' + res.notes + ' 条知识、' + res.records + ' 条答题记录' + (res.learning ? '、' + res.learning + ' 条学习记录' : ''));
+          alert('导入成功：' + res.notes + ' 条知识、' + res.records + ' 条答题记录' +
+            (res.briefRecords ? '、' + res.briefRecords + ' 条精简复习记录' : '') +
+            (res.learning ? '、' + res.learning + ' 条学习记录' : ''));
         }
         event.target.value = '';
         render({ keepScroll: true });
@@ -1648,6 +1774,44 @@
     if (el) el.textContent = text;
   }
 
+  // ---------------- 豆包训练复制 ----------------
+  function copyText(text, successMsg) {
+    const fallback = function () {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute && ta.setAttribute('readonly', 'readonly');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand ? document.execCommand('copy') : false;
+        document.body.removeChild(ta);
+        toast(ok ? successMsg : '复制失败，请手动长按复制');
+      } catch (e) {
+        toast('复制失败，请手动长按复制');
+      }
+    };
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast(successMsg); }, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function copyDoubao(mode) {
+    const id = state.params && state.params.id;
+    const note = id ? getNote(id) : null;
+    if (!note) { toast('知识不存在'); return; }
+    if (mode === 'quick' && !hasBriefContent(note.brief)) {
+      toast('还没有精简知识，请先创建');
+      return;
+    }
+    if (typeof PKMDoubao === 'undefined') { toast('豆包训练内容生成失败'); return; }
+    const text = PKMDoubao.buildDoubaoPrompt(mode, note);
+    copyText(text, mode === 'quick' ? '已复制快速训练内容，去豆包 App 粘贴' : '已复制深度训练内容，去豆包 App 粘贴');
+  }
+
   // ---------------- 事件处理 ----------------
   function handleAction(action, el) {
     switch (action) {
@@ -1658,6 +1822,36 @@
         state.review.tab = 'today';
         state.review.domainId = '';
         goSub('review', { tab: 'today' });
+        return;
+      case 'open-brief-review':
+        state.briefReview.tab = 'review';
+        state.briefReview.index = 0;
+        goSub('brief-review', {});
+        return;
+      case 'brief-review-tab':
+        state.briefReview.tab = el.dataset.tab === 'history' ? 'history' : 'review';
+        render();
+        return;
+      case 'brief-review-mark': {
+        const notes = briefReviewNotes();
+        const index = Math.max(0, Math.min(Number(state.briefReview.index) || 0, notes.length - 1));
+        const note = notes[index];
+        const rating = el.dataset.rating;
+        if (!note || !BRIEF_RATINGS.some(function (r) { return r.value === rating; })) return;
+        addBriefRecord({
+          noteId: note.id,
+          title: note.title || '未命名知识',
+          domainName: getDomain(note.categoryId).name,
+          rating: rating
+        });
+        state.briefReview.index = index + 1;
+        toast('已记录：' + briefRatingLabel(rating));
+        render();
+        return;
+      }
+      case 'brief-review-restart':
+        state.briefReview.index = 0;
+        render();
         return;
       case 'open-backup': goSub('backup', {}); return;
       case 'open-help': goSub('help', {}); return;
@@ -1841,6 +2035,12 @@
         toast('精简知识已保存');
         return;
       }
+      case 'copy-doubao-quick':
+        copyDoubao('quick');
+        return;
+      case 'copy-doubao-deep':
+        copyDoubao('deep');
+        return;
       case 'open-review-sheet':
         state.detail.reviewOpen = true; state.detail.customOpen = false;
         state.detail.customDate = '';
