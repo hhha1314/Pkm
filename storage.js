@@ -84,6 +84,150 @@ function listRelations() {
   return DB.load().relations;
 }
 
+function effectiveRelationStatus(relation) {
+  if (!relation) return 'confirmed';
+  if (relation.status === undefined || relation.status === null || relation.status === '') return 'confirmed';
+  return String(relation.status);
+}
+
+function findRelation(noteId, otherNoteId) {
+  const key = relationPairKey(noteId, otherNoteId);
+  return DB.load().relations.find(function (rel) {
+    return rel && relationPairKey(rel.fromId, rel.toId) === key;
+  }) || null;
+}
+
+function setNoteRelationId(db, noteId, otherNoteId, shouldAdd) {
+  const note = db.notes.find(function (item) { return item.id === noteId; });
+  if (!note) return;
+  const current = Array.isArray(note.relatedIds) ? note.relatedIds.slice() : [];
+  const exists = current.indexOf(otherNoteId) > -1;
+  if (shouldAdd && !exists) current.push(otherNoteId);
+  if (!shouldAdd && exists) current.splice(current.indexOf(otherNoteId), 1);
+  note.relatedIds = current.slice(0, 20);
+}
+
+function applyRelationToNotes(db, relation) {
+  const confirmed = effectiveRelationStatus(relation) === 'confirmed';
+  setNoteRelationId(db, relation.fromId, relation.toId, confirmed);
+  setNoteRelationId(db, relation.toId, relation.fromId, confirmed);
+}
+
+function relationTypeApi() {
+  if (typeof PKMRelationTypes === 'undefined') throw new Error('关系类型定义未加载');
+  return PKMRelationTypes;
+}
+
+// 本地手动关系/metadata 保存：默认 manual+confirmed；显式 source=ai 必须走 proposeRelation。
+function saveRelationMeta(noteId, otherNoteId, patch, options) {
+  const db = DB.load();
+  const defs = relationTypeApi();
+  const opts = options || {};
+  if (!noteId || !otherNoteId || noteId === otherNoteId) throw new Error('关联知识 ID 无效');
+  const from = db.notes.find(function (n) { return n.id === noteId; });
+  const to = db.notes.find(function (n) { return n.id === otherNoteId; });
+  if (!from || !to) throw new Error('关联的知识不存在');
+  const input = patch && typeof patch === 'object' ? patch : {};
+  const key = relationPairKey(noteId, otherNoteId);
+  const existing = db.relations.find(function (rel) {
+    return rel && relationPairKey(rel.fromId, rel.toId) === key;
+  }) || null;
+  let relationType = existing && defs.isValidRelationType(existing.relationType)
+    ? existing.relationType
+    : defs.DEFAULT_RELATION_TYPE;
+  if (input.relationType !== undefined) {
+    if (!defs.isValidRelationType(input.relationType)) throw new Error('不支持的知识关系类型');
+    relationType = input.relationType;
+  }
+  let source = existing && defs.isValidRelationSource(existing.source) ? existing.source : 'manual';
+  if (input.source !== undefined) {
+    if (!defs.isValidRelationSource(input.source)) throw new Error('不支持的关系来源');
+    source = input.source;
+  }
+  let status = existing && defs.isValidRelationStatus(existing.status)
+    ? existing.status
+    : (existing && !existing.status ? 'confirmed' : (source === 'ai' ? 'pending' : 'confirmed'));
+  if (input.status !== undefined) {
+    if (!defs.isValidRelationStatus(input.status)) throw new Error('不支持的关系确认状态');
+    status = input.status;
+  }
+  const existingConfirmed = existing && effectiveRelationStatus(existing) === 'confirmed';
+  const aiConfirmedAllowed = opts.allowAiConfirmed ||
+    (existing && existing.source === 'ai' && existingConfirmed && input.source === undefined);
+  if (source === 'ai' && status === 'confirmed' && !aiConfirmedAllowed) {
+    throw new Error('AI 不能直接将关系设置为已确认');
+  }
+  let description = existing ? String(existing.description || '') : '';
+  if (input.description !== undefined) {
+    if (typeof input.description !== 'string') throw new Error('关系说明必须是文本');
+    description = input.description.replace(/\u0000/g, '').replace(/\r\n/g, '\n').trim().slice(0, defs.RELATION_DESCRIPTION_MAX);
+  }
+  const now = Date.now();
+  let confirmedAt = existing && typeof existing.confirmedAt === 'number' ? existing.confirmedAt : null;
+  if (status === 'confirmed') {
+    if (confirmedAt === null) {
+      const alreadyConfirmedLegacy = existing && existingConfirmed && input.status === undefined;
+      if (!alreadyConfirmedLegacy) confirmedAt = now;
+    }
+  } else {
+    confirmedAt = null;
+  }
+  const record = Object.assign({}, existing || {}, {
+    id: existing && existing.id ? existing.id : 'rel_' + key,
+    fromId: existing && existing.fromId ? existing.fromId : noteId,
+    toId: existing && existing.toId ? existing.toId : otherNoteId,
+    pairKey: key,
+    createdAt: existing && existing.createdAt ? existing.createdAt : new Date().toISOString(),
+    relationType: relationType,
+    description: description,
+    source: source,
+    status: status,
+    updatedAt: now,
+    confirmedAt: confirmedAt
+  });
+  if (existing) {
+    const index = db.relations.indexOf(existing);
+    db.relations.splice(index, 1, record);
+  } else {
+    db.relations.push(record);
+  }
+  applyRelationToNotes(db, record);
+  DB.save(db);
+  return record;
+}
+
+function proposeRelation(noteId, otherNoteId, patch) {
+  const existing = findRelation(noteId, otherNoteId);
+  if (existing) {
+    const status = effectiveRelationStatus(existing);
+    if (status === 'confirmed' || status === 'rejected') return existing;
+  }
+  const input = Object.assign({}, patch || {}, { source: 'ai', status: 'pending' });
+  return saveRelationMeta(noteId, otherNoteId, input);
+}
+
+function confirmRelation(noteId, otherNoteId) {
+  const existing = findRelation(noteId, otherNoteId);
+  if (!existing) throw new Error('关系不存在');
+  return saveRelationMeta(noteId, otherNoteId, { status: 'confirmed' }, { allowAiConfirmed: true });
+}
+
+function rejectRelation(noteId, otherNoteId) {
+  const existing = findRelation(noteId, otherNoteId);
+  if (!existing) throw new Error('关系不存在');
+  return saveRelationMeta(noteId, otherNoteId, { status: 'rejected' }, { allowAiConfirmed: true });
+}
+
+function updateRelationMeta(noteId, otherNoteId, patch) {
+  const existing = findRelation(noteId, otherNoteId);
+  if (!existing) throw new Error('关系不存在');
+  const input = patch && typeof patch === 'object' ? patch : {};
+  return saveRelationMeta(noteId, otherNoteId, {
+    relationType: input.relationType,
+    description: input.description
+  });
+}
+
 // 从 notes.relatedIds 派生关系边，供旧数据/旧备份兼容使用。
 function relationsFromNotes(notes) {
   const result = [];
@@ -717,8 +861,16 @@ function importJSON(text) {
     });
   });
   const relationAdjacency = {};
+  const relationBlocked = {};
   Object.keys(relationMap).forEach(function (key) {
     const rel = relationMap[key];
+    if (effectiveRelationStatus(rel) !== 'confirmed') {
+      relationBlocked[rel.fromId] = relationBlocked[rel.fromId] || {};
+      relationBlocked[rel.toId] = relationBlocked[rel.toId] || {};
+      relationBlocked[rel.fromId][rel.toId] = true;
+      relationBlocked[rel.toId][rel.fromId] = true;
+      return;
+    }
     relationAdjacency[rel.fromId] = relationAdjacency[rel.fromId] || {};
     relationAdjacency[rel.toId] = relationAdjacency[rel.toId] || {};
     relationAdjacency[rel.fromId][rel.toId] = true;
@@ -728,7 +880,7 @@ function importJSON(text) {
     const ids = {};
     (Array.isArray(note.relatedIds) ? note.relatedIds : []).forEach(function (rawId) {
       const mapped = noteIdMap[String(rawId || '')];
-      if (mapped && mapped !== note.id) ids[mapped] = true;
+      if (mapped && mapped !== note.id && !(relationBlocked[note.id] && relationBlocked[note.id][mapped])) ids[mapped] = true;
     });
     Object.keys(relationAdjacency[note.id] || {}).forEach(function (id) {
       if (id !== note.id) ids[id] = true;
