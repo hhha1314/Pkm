@@ -130,7 +130,7 @@ test('复习中心显示今日选择题练习，并生成当天 10 道不重复�
   const before = JSON.stringify({ notes: db().notes, records: db().records });
   openReview();
   assert.ok(html().indexOf('今日选择题练习') >= 0);
-  assert.ok(html().indexOf('今日练习 0/10') >= 0);
+  assert.ok(html().indexOf('今日练习：0/10') >= 0);
   assert.ok(html().indexOf('开始今日练习') >= 0);
   const rec = todayRecord();
   assert.ok(rec);
@@ -193,7 +193,7 @@ test('支持中途退出并从下一道未答题继续，不会重复计入已�
   click('daily-quiz-next');
   assert.ok(html().indexOf('第 2 题 / 10 题') >= 0);
   click('back');
-  assert.ok(html().indexOf('今日练习 1/10') >= 0);
+  assert.ok(html().indexOf('今日练习：1/10') >= 0);
   assert.ok(html().indexOf('继续今日练习') >= 0);
   click('start-daily-quiz');
   assert.ok(html().indexOf('第 2 题 / 10 题') >= 0);
@@ -223,7 +223,7 @@ test('题库不足 10 道时抽取全部可用题目，不抛错', function () {
   assert.ok(html().indexOf('今日选择题练习') >= 0);
   const rec = todayRecord();
   assert.strictEqual(rec.questions.length, 4);
-  assert.ok(html().indexOf('今日练习 0/4') >= 0);
+  assert.ok(html().indexOf('今日练习：0/4') >= 0);
   click('start-daily-quiz');
   assert.ok(html().indexOf('第 1 题 / 4 题') >= 0);
 });

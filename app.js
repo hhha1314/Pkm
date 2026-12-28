@@ -600,7 +600,7 @@
     return '<div class="daily-quiz-card card">' +
       '<div class="daily-quiz-card__head"><div><div class="daily-quiz-card__title">今日选择题练习</div>' +
       '<div class="daily-quiz-card__desc">' + esc(desc) + '</div></div>' +
-      '<div class="daily-quiz-card__badge">今日练习 ' + view.completed + '/' + view.total + '</div></div>' +
+      '<div class="daily-quiz-card__badge">今日练习：' + view.completed + '/' + view.total + '</div></div>' +
       '<div class="daily-quiz-card__stats">' +
       '<div><div class="daily-quiz-card__num">' + view.completed + '</div><div class="daily-quiz-card__label">已完成</div></div>' +
       '<div><div class="daily-quiz-card__num">' + view.remaining + '</div><div class="daily-quiz-card__label">剩余</div></div>' +
