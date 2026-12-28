@@ -491,6 +491,49 @@ function saveDailyTask(task) {
   DB.save(db);
 }
 
+// ---------- 今日选择题练习（独立命名空间，不覆盖 pkm_web_v1）----------
+const DAILY_QUIZ_STORAGE_KEY = 'dailyQuizRecords';
+
+function loadDailyQuizRecords() {
+  try {
+    const raw = localStorage.getItem(DAILY_QUIZ_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const records = {};
+    Object.keys(parsed).forEach(function (key) {
+      if (parsed[key] && typeof parsed[key] === 'object') records[key] = parsed[key];
+    });
+    return records;
+  } catch (e) {
+    console.error('[pkm-web] daily quiz load failed', e);
+    return {};
+  }
+}
+
+function listDailyQuizRecords() {
+  return loadDailyQuizRecords();
+}
+
+function getDailyQuizRecord(date) {
+  const key = String(date || '');
+  if (!key) return null;
+  const records = loadDailyQuizRecords();
+  return records[key] || null;
+}
+
+function saveDailyQuizRecord(record) {
+  if (!record || !record.date) return null;
+  const records = loadDailyQuizRecords();
+  records[record.date] = record;
+  try {
+    localStorage.setItem(DAILY_QUIZ_STORAGE_KEY, JSON.stringify(records));
+  } catch (e) {
+    console.error('[pkm-web] daily quiz save failed', e);
+  }
+  return record;
+}
+
 // ---------- 设置 ----------
 function getSettings() {
   return DB.load().settings;
@@ -933,4 +976,5 @@ function importJSON(text) {
 // 清空本地数据
 function resetAll() {
   DB.save(DB.blank());
+  try { localStorage.setItem(DAILY_QUIZ_STORAGE_KEY, '{}'); } catch (e) {}
 }

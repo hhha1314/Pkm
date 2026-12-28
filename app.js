@@ -22,6 +22,7 @@
     briefReview: { tab: 'review', index: 0 },
     qa: { filterNoteId: '', formOpen: false, editingId: '', formNoteId: '' },
     relation: { editorOpen: false, editingOtherId: '' },
+    dailyQuiz: null,
     answer: null,
     edit: null,
     detail: { reviewOpen: false, customOpen: false, customDate: '', moreOpen: false, viewMode: 'full', briefEditorOpen: false },
@@ -474,6 +475,253 @@
     };
   }
 
+  // ---------------- 今日选择题练习（独立于正式复习） ----------------
+  function dailyQuizAttemptedKeys() {
+    const keys = {};
+    listRecords().forEach(function (record) {
+      if (record.questionId) keys['id:' + record.questionId] = true;
+      if (record.noteId && record.field) keys['nf:' + record.noteId + ':' + record.field] = true;
+    });
+    const records = listDailyQuizRecords();
+    Object.keys(records).forEach(function (date) {
+      const rec = records[date] || {};
+      Object.keys(rec.answers || {}).forEach(function (id) { keys['id:' + id] = true; });
+    });
+    return keys;
+  }
+
+  function dailyQuizQuestionSeen(question, attempted) {
+    if (!question) return true;
+    return Boolean(attempted['id:' + question.id] || attempted['nf:' + question.noteId + ':' + question.field]);
+  }
+
+  function syncDailyQuizStats(record) {
+    const questions = Array.isArray(record.questions) ? record.questions : [];
+    const answers = record.answers && typeof record.answers === 'object' ? record.answers : {};
+    const completedIds = questions.filter(function (q) { return Boolean(answers[q.id]); }).map(function (q) { return q.id; });
+    const correctCount = completedIds.filter(function (id) { return answers[id] && answers[id].correct === true; }).length;
+    const completedCount = completedIds.length;
+    record.answerIds = Object.keys(answers);
+    record.completedIds = completedIds;
+    record.completedCount = completedCount;
+    record.correctCount = correctCount;
+    record.wrongCount = completedCount - correctCount;
+    record.accuracy = completedCount ? Math.round(correctCount * 100 / completedCount) : 0;
+    record.status = questions.length === 0 ? 'empty' : (completedCount >= questions.length ? 'completed' : 'in_progress');
+    record.updatedAt = new Date().toISOString();
+    return record;
+  }
+
+  function createDailyQuizRecord(date) {
+    const pool = reviewPracticePool('');
+    const uniquePool = [];
+    const seenQuestionIds = {};
+    pool.forEach(function (q) {
+      if (!q || !q.id || seenQuestionIds[q.id]) return;
+      seenQuestionIds[q.id] = true;
+      uniquePool.push(q);
+    });
+    const attempted = dailyQuizAttemptedKeys();
+    const unseen = [];
+    const seen = [];
+    uniquePool.forEach(function (q) {
+      if (dailyQuizQuestionSeen(q, attempted)) seen.push(q);
+      else unseen.push(q);
+    });
+    const selected = shuffle(unseen).concat(shuffle(seen)).slice(0, 10);
+    const questions = selected.map(function (q) { return JSON.parse(JSON.stringify(q)); });
+    const now = new Date().toISOString();
+    return syncDailyQuizStats({
+      date: date,
+      questionIds: questions.map(function (q) { return q.id; }),
+      questions: questions,
+      answers: {},
+      answerIds: [],
+      completedIds: [],
+      completedCount: 0,
+      correctCount: 0,
+      wrongCount: 0,
+      accuracy: 0,
+      status: questions.length ? 'in_progress' : 'empty',
+      createdAt: now,
+      updatedAt: now
+    });
+  }
+
+  function ensureDailyQuiz() {
+    const date = todayKey();
+    const existing = getDailyQuizRecord(date);
+    if (existing && Array.isArray(existing.questions) && existing.questions.length) {
+      return syncDailyQuizStats(existing);
+    }
+    const generated = createDailyQuizRecord(date);
+    if (!generated.questions.length && existing) return existing;
+    saveDailyQuizRecord(generated);
+    return generated;
+  }
+
+  function dailyQuizView(record) {
+    const questions = record && Array.isArray(record.questions) ? record.questions : [];
+    const answers = record && record.answers && typeof record.answers === 'object' ? record.answers : {};
+    const completedIds = questions.filter(function (q) { return Boolean(answers[q.id]); }).map(function (q) { return q.id; });
+    const correct = completedIds.filter(function (id) { return answers[id] && answers[id].correct === true; }).length;
+    const total = questions.length;
+    const completed = completedIds.length;
+    return {
+      total: total,
+      completed: completed,
+      remaining: Math.max(0, total - completed),
+      correct: correct,
+      wrong: completed - correct,
+      accuracy: completed ? Math.round(correct * 100 / completed) : 0,
+      status: total === 0 ? 'empty' : (completed >= total ? 'completed' : (completed ? 'in_progress' : 'ready'))
+    };
+  }
+
+  function dailyQuizCardHTML(record) {
+    const view = dailyQuizView(record);
+    let statusText = '未开始';
+    let buttonText = '开始今日练习';
+    if (view.total === 0) {
+      statusText = '题库不足';
+      buttonText = '暂无可练习题目';
+    } else if (view.status === 'completed') {
+      statusText = '今日选择题练习已完成';
+      buttonText = '查看今日成绩';
+    } else if (view.status === 'in_progress') {
+      statusText = '进行中';
+      buttonText = '继续今日练习';
+    }
+    const desc = view.total === 0
+      ? '当前题库还不足，先记录知识后再来。'
+      : (view.total < 10
+        ? '题库不足 10 道，今日已抽取全部可用 ' + view.total + ' 道。'
+        : '每天从随时练题库随机抽取 10 道选择题。');
+    return '<div class="daily-quiz-card card">' +
+      '<div class="daily-quiz-card__head"><div><div class="daily-quiz-card__title">今日选择题练习</div>' +
+      '<div class="daily-quiz-card__desc">' + esc(desc) + '</div></div>' +
+      '<div class="daily-quiz-card__badge">今日练习 ' + view.completed + '/' + view.total + '</div></div>' +
+      '<div class="daily-quiz-card__stats">' +
+      '<div><div class="daily-quiz-card__num">' + view.completed + '</div><div class="daily-quiz-card__label">已完成</div></div>' +
+      '<div><div class="daily-quiz-card__num">' + view.remaining + '</div><div class="daily-quiz-card__label">剩余</div></div>' +
+      '<div><div class="daily-quiz-card__num">' + view.accuracy + '%</div><div class="daily-quiz-card__label">今日正确率</div></div>' +
+      '</div>' +
+      '<div class="daily-quiz-card__status">' + esc(statusText) + '</div>' +
+      '<button class="primary-btn daily-quiz-card__btn" data-action="start-daily-quiz"' + (view.total ? '' : ' disabled') + '>' + esc(buttonText) + '</button>' +
+      '</div>';
+  }
+
+  function startDailyQuiz() {
+    const record = ensureDailyQuiz();
+    const questions = Array.isArray(record.questions) ? record.questions : [];
+    if (!questions.length) { toast('题库不足，暂无可练习题目'); return; }
+    const answers = record.answers || {};
+    let index = questions.findIndex(function (q) { return !answers[q.id]; });
+    if (index < 0) index = 0;
+    state.dailyQuiz = {
+      index: index,
+      phase: index >= 0 && !answers[questions[index].id] ? 'answering' : 'completed',
+      selectedKey: '',
+      selectedText: '',
+      result: null
+    };
+    goSub('daily-quiz', {});
+  }
+
+  function currentDailyQuestion() {
+    const a = state.dailyQuiz;
+    const record = ensureDailyQuiz();
+    if (!a || !record.questions || !record.questions[a.index]) return null;
+    return record.questions[a.index];
+  }
+
+  function chooseDailyOption(key, text) {
+    const a = state.dailyQuiz;
+    if (!a || a.phase !== 'answering') return;
+    a.selectedKey = key || '';
+    a.selectedText = text || '';
+    render();
+  }
+
+  function recordDailyWrong(question, graded) {
+    const latest = latestRecordMap();
+    const previous = latest[question.id] || latest[question.noteId + ':' + question.field];
+    if (previous && previous.correct === false) return;
+    const previousWrong = listRecords().filter(function (record) {
+      return record.questionId === question.id && record.correct === false;
+    }).length;
+    addRecord({
+      noteId: question.noteId,
+      field: question.field,
+      questionId: question.id,
+      correct: false,
+      selectedKey: graded.selectedKey,
+      selectedText: graded.selectedText,
+      answerKey: question.answerKey,
+      answerText: question.answerText,
+      explanation: question.explanation || '',
+      wrongCount: previousWrong + 1
+    });
+  }
+
+  function submitDailyAnswer() {
+    const a = state.dailyQuiz;
+    if (!a || a.phase !== 'answering') return;
+    const record = ensureDailyQuiz();
+    const questions = Array.isArray(record.questions) ? record.questions : [];
+    const question = questions[a.index];
+    if (!question) return;
+    if (record.answers && record.answers[question.id]) {
+      a.result = record.answers[question.id];
+      a.phase = 'result';
+      render();
+      return;
+    }
+    if (!a.selectedKey && !a.selectedText) { toast('请选择一个答案'); return; }
+    const graded = Questions.gradeQuestion(question, a.selectedKey, a.selectedText);
+    if (!graded) { toast('答案无效，请重新选择'); return; }
+    const answer = {
+      questionId: question.id,
+      selectedKey: graded.selectedKey,
+      selectedText: graded.selectedText,
+      correct: graded.correct,
+      answerKey: question.answerKey,
+      answerText: question.answerText,
+      explanation: question.explanation || '',
+      answeredAt: new Date().toISOString()
+    };
+    record.answers[question.id] = answer;
+    syncDailyQuizStats(record);
+    saveDailyQuizRecord(record);
+    if (!graded.correct) recordDailyWrong(question, graded);
+    a.result = answer;
+    a.phase = 'result';
+    a.selectedKey = graded.selectedKey;
+    a.selectedText = graded.selectedText;
+    render();
+  }
+
+  function dailyQuizNext() {
+    const a = state.dailyQuiz;
+    if (!a || a.phase !== 'result') return;
+    const record = ensureDailyQuiz();
+    const questions = Array.isArray(record.questions) ? record.questions : [];
+    const answers = record.answers || {};
+    let index = questions.findIndex(function (q, i) { return i > a.index && !answers[q.id]; });
+    if (index < 0) index = questions.findIndex(function (q) { return !answers[q.id]; });
+    if (index < 0) {
+      a.phase = 'completed';
+      render();
+      return;
+    }
+    a.index = index;
+    a.phase = 'answering';
+    a.result = null;
+    a.selectedKey = '';
+    a.selectedText = '';
+    render();
+  }
+
   // ---------------- 通用组件 HTML ----------------
   function pageHeader(title, opts) {
     opts = opts || {};
@@ -591,6 +839,7 @@
     else if (state.route === 'review') html = renderReview();
     else if (state.route === 'brief-review') html = renderBriefReview();
     else if (state.route === 'qa-records') html = renderQaRecords();
+    else if (state.route === 'daily-quiz') html = renderDailyQuiz();
     else if (state.route === 'pending-relations') html = renderPendingRelations();
     else if (state.route === 'answer') html = renderAnswer();
     else if (state.route === 'note-edit') html = renderNoteEdit();
@@ -1090,6 +1339,7 @@
   function renderReview() {
     const task = ensureDailyTask();
     const daily = dailyView(task);
+    const dailyQuizRecord = ensureDailyQuiz();
     const dailyCount = Number(getSettings().dailyCount) || DEFAULT_DAILY_COUNT;
     const poolAll = reviewPracticePool(state.review.domainId);
     const wrongCount = wrongBookCount();
@@ -1194,6 +1444,7 @@
       '<div class="quiz-progress"><div class="quiz-progress__bar" style="width:' + dailyPercent + '%;"></div></div>' +
       '<div class="quiz-hero__foot"><span>正确率 ' + daily.accuracy + '%</span><span>错题本 ' + wrongCount + ' 题</span>' + (daily.status === 'completed' ? '<span>今日已完成</span>' : '') + '</div>' +
       '</div>' +
+      dailyQuizCardHTML(dailyQuizRecord) +
       '<div class="brief-entry card" data-action="open-brief-review">' +
       '<div class="brief-entry__icon">✂️</div>' +
       '<div class="brief-entry__body"><div class="brief-entry__title">精简知识复习</div>' +
@@ -1215,6 +1466,92 @@
       '</div>' +
       settingsSheet +
       '</div>';
+  }
+
+  // ---------------- 今日选择题练习 ----------------
+  function dailyQuizSummaryHTML(view) {
+    return '<div class="pkm-page daily-quiz-page" id="view-answer">' +
+      pageHeader('今日选择题练习', { back: true }) +
+      '<div class="page-content answer-page">' +
+      '<div class="answer-complete card"><div class="answer-complete__badge">✓</div>' +
+      '<div class="answer-complete__title">今日选择题练习已完成</div>' +
+      '<div class="answer-complete__desc">' + (view.total >= 10 ? '今天完成了 ' + view.total + ' 道选择题' : '题库不足 10 道，今天完成了全部 ' + view.total + ' 道') + '</div>' +
+      '<div class="answer-complete__stats daily-quiz-summary-stats">' +
+      '<div><div class="answer-complete__num">' + view.total + '</div><div class="answer-complete__label">总题数</div></div>' +
+      '<div><div class="answer-complete__num">' + view.correct + '</div><div class="answer-complete__label">正确题数</div></div>' +
+      '<div><div class="answer-complete__num">' + view.wrong + '</div><div class="answer-complete__label">错误题数</div></div>' +
+      '<div><div class="answer-complete__num">' + view.accuracy + '%</div><div class="answer-complete__label">正确率</div></div>' +
+      '</div>' +
+      '<button class="primary-btn answer-complete__back" data-action="back">返回复习中心</button></div>' +
+      '</div></div>';
+  }
+
+  function renderDailyQuiz() {
+    const record = ensureDailyQuiz();
+    const questions = Array.isArray(record.questions) ? record.questions : [];
+    const view = dailyQuizView(record);
+    if (!questions.length) {
+      return '<div class="pkm-page daily-quiz-page" id="view-answer">' +
+        pageHeader('今日选择题练习', { back: true }) +
+        '<div class="page-content answer-page">' +
+        emptyStateHTML({ title: '题库不足，暂无可练习题目', desc: '先记录知识，系统会从随时练题库中抽取选择题。', actionText: '返回复习中心', action: 'back', icon: 'review' }) +
+        '</div></div>';
+    }
+    const a = state.dailyQuiz;
+    if (!a) {
+      return '<div class="pkm-page daily-quiz-page" id="view-answer">' +
+        pageHeader('今日选择题练习', { back: true }) +
+        '<div class="page-content answer-page">' +
+        emptyStateHTML({ title: '还没有开始今日练习', desc: '请返回复习中心，点击开始今日练习。', actionText: '返回复习中心', action: 'back', icon: 'review' }) +
+        '</div></div>';
+    }
+    if (a.phase === 'completed' || (!a.result && view.status === 'completed')) {
+      return dailyQuizSummaryHTML(view);
+    }
+    const q = questions[a.index];
+    if (!q) return dailyQuizSummaryHTML(view);
+    const result = a.phase === 'result' ? a.result : null;
+    const selectedKey = a.selectedKey || '';
+    const selectedText = a.selectedText || '';
+    const optionsHtml = (q.options || []).map(function (option) {
+      let cls = 'answer-option';
+      if (a.phase === 'answering' && selectedKey === option.key) cls += ' is-selected';
+      if (result && option.text === result.answerText) cls += ' is-correct';
+      if (result && result.correct === false && option.text === result.selectedText) cls += ' is-wrong';
+      if (a.phase !== 'answering') cls += ' is-locked';
+      return '<button class="' + cls + '" data-action="daily-quiz-option" data-key="' + esc(option.key) + '" data-text="' + esc(option.text) + '">' +
+        '<span class="answer-option__key">' + esc(option.key) + '</span>' +
+        '<span class="answer-option__text">' + esc(option.text) + '</span></button>';
+    }).join('');
+    let resultHtml = '';
+    if (result) {
+      resultHtml = '<div class="answer-result ' + (result.correct ? 'is-correct' : 'is-wrong') + '">' +
+        '<div class="answer-result__top"><div class="answer-result__icon">' + (result.correct ? '✓' : '×') + '</div>' +
+        '<div><div class="answer-result__title">' + (result.correct ? '回答正确' : '回答错误') + '</div>' +
+        '<div class="answer-result__sub">' + (result.correct ? '已记录到今日练习' : '已加入错题本') + '</div></div></div>' +
+        '<div class="answer-result__row"><span class="answer-result__label">正确答案</span><span class="answer-result__value">' + esc(result.answerText) + '</span></div>' +
+        (result.correct === false ? '<div class="answer-result__row"><span class="answer-result__label">你的答案</span><span class="answer-result__value answer-result__value--wrong">' + esc(result.selectedText) + '</span></div>' : '') +
+        (result.explanation ? '<div class="answer-result__explain">' + esc(result.explanation) + '</div>' : '') +
+        '<div class="answer-result__meta"><span>今日已完成 ' + view.completed + ' / ' + view.total + '</span><span>正确率 ' + view.accuracy + '%</span></div>' +
+        '<button class="primary-btn answer-next-btn" data-action="daily-quiz-next">' + (a.index + 1 < view.total ? '下一题' : '查看成绩') + '</button></div>';
+    }
+    return '<div class="pkm-page daily-quiz-page" id="view-answer">' +
+      pageHeader('今日选择题练习', { back: true }) +
+      '<div class="page-content answer-page">' +
+      '<div class="answer-head"><div class="answer-head__domain"><div class="answer-head__dot" style="background:' + esc(q.domainColor || getDomain(q.domainId).color) + ';"></div>' +
+      '<span>' + esc(q.domainName || '') + '</span></div>' +
+      '<div class="answer-head__progress">第 ' + (a.index + 1) + ' 题 / ' + view.total + ' 题</div></div>' +
+      '<div class="answer-card"><div class="answer-card__tag">' + esc(q.fieldLabel || '') + '</div>' +
+      '<div class="answer-card__stem">' + esc(q.stem || '') + '</div>' +
+      '<div class="answer-options">' + optionsHtml + '</div>' +
+      (a.phase === 'answering' ? '<div class="answer-hint">选择答案后点击提交</div>' : '') +
+      '</div>' +
+      resultHtml +
+      (a.phase === 'answering'
+        ? '<div class="daily-quiz-submit-wrap"><button class="primary-btn daily-quiz-submit" data-action="daily-quiz-submit"' + (selectedKey ? '' : ' disabled') + '>提交答案</button></div>'
+        : '') +
+      '<button class="ghost-btn answer-back" data-action="back">暂时退出，稍后继续</button>' +
+      '</div></div>';
   }
 
   // ---------------- 待确认知识关联 ----------------
@@ -2365,6 +2702,12 @@
         return;
       }
       case 'start-practice': startPractice(); return;
+      case 'start-daily-quiz': startDailyQuiz(); return;
+      case 'daily-quiz-option':
+        chooseDailyOption(el.dataset.key, el.dataset.text);
+        return;
+      case 'daily-quiz-submit': submitDailyAnswer(); return;
+      case 'daily-quiz-next': dailyQuizNext(); return;
       case 'review-tab':
         state.review.tab = el.dataset.tab || 'today';
         render();

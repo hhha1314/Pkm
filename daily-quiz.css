@@ -1,0 +1,85 @@
+/* 今日选择题练习：仅使用现有蓝白配色，不改动原有页面样式 */
+.daily-quiz-card {
+  margin-bottom: 10px;
+  padding: 14px;
+}
+.daily-quiz-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.daily-quiz-card__title {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.daily-quiz-card__desc {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.daily-quiz-card__badge {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary-deep);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.daily-quiz-card__stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  margin-top: 12px;
+  padding: 10px 6px;
+  border-radius: 11px;
+  background: #f8fafd;
+}
+.daily-quiz-card__stats > div {
+  flex: 1;
+  text-align: center;
+}
+.daily-quiz-card__num {
+  color: var(--ink);
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.daily-quiz-card__label {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.daily-quiz-card__status {
+  margin-top: 9px;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.daily-quiz-card__btn {
+  width: 100%;
+  margin-top: 10px;
+}
+.daily-quiz-submit-wrap {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.daily-quiz-submit {
+  min-width: 150px;
+}
+.daily-quiz-page .answer-complete__stats.daily-quiz-summary-stats {
+  align-items: stretch;
+}
+.daily-quiz-summary-stats > div {
+  flex: 1;
+  min-width: 0;
+}
+.daily-quiz-page .answer-complete__num {
+  font-size: 17px;
+}
