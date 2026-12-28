@@ -69,6 +69,24 @@ function getNote(id) {
   return DB.load().notes.find(n => n.id === id) || null;
 }
 
+// 精简知识（brief）子字段，与云端 lib/validation.js 保持一致。
+const BRIEF_KEYS = ['what', 'why', 'principle', 'relation', 'reflection', 'application', 'thought', 'summary'];
+
+// 精简知识：可选对象，本阶段不限制长度、不截断，仅清洗空值与换行。
+// 返回 undefined 表示「未提供」（调用方据此保留旧值或不写字段）。
+function normalizeBrief(value) {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const brief = {};
+  BRIEF_KEYS.forEach(function (key) {
+    brief[key] = String(value[key] === undefined || value[key] === null ? '' : value[key])
+      .replace(/\u0000/g, '')
+      .replace(/\r\n/g, '\n')
+      .trim();
+  });
+  return brief;
+}
+
 function saveNote(input) {
   const db = DB.load();
   const now = new Date().toISOString();
@@ -91,6 +109,11 @@ function saveNote(input) {
     thought: String(input.thought || ''),
     updatedAt: now
   });
+  // 精简知识：仅当显式提供时才写入/覆盖；未提供时保留旧 brief（上面的 existing 展开已兜底）。
+  const brief = normalizeBrief(input.brief);
+  if (brief !== undefined) {
+    note.brief = brief;
+  }
   if (!note.id) {
     note.id = DB.uid('n');
     note.createdAt = now;
@@ -115,6 +138,19 @@ function updateNoteFields(id, patch) {
   const note = db.notes.find(n => n.id === id);
   if (!note) return null;
   Object.assign(note, patch || {});
+  DB.save(db);
+  return note;
+}
+
+// 精简知识独立保存：只更新 brief + updatedAt，不触碰七维/分类/标签/关联/复习字段。
+function saveBrief(id, brief) {
+  const db = DB.load();
+  const note = db.notes.find(n => n.id === id);
+  if (!note) return null;
+  const normalized = normalizeBrief(brief);
+  if (normalized === undefined) return note;
+  note.brief = normalized;
+  note.updatedAt = new Date().toISOString();
   DB.save(db);
   return note;
 }

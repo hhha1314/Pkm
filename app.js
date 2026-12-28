@@ -21,7 +21,7 @@
     review: { tab: 'today', domainId: '', settingsOpen: false },
     answer: null,
     edit: null,
-    detail: { reviewOpen: false, customOpen: false, customDate: '', moreOpen: false },
+    detail: { reviewOpen: false, customOpen: false, customDate: '', moreOpen: false, viewMode: 'full', briefEditorOpen: false },
     backup: { helpOpen: false },
     help: { openFaq: -1 }
   };
@@ -155,6 +155,24 @@
       if (String(note[keys[i]] || '').trim()) return note[keys[i]];
     }
     return '';
+  }
+  // ---- 精简知识（brief）----
+  const BRIEF_KEYS_WEB = ['what', 'why', 'principle', 'relation', 'reflection', 'application', 'thought', 'summary'];
+  function hasBriefContent(brief) {
+    return Boolean(brief) && BRIEF_KEYS_WEB.some(function (k) { return String(brief[k] || '').trim(); });
+  }
+  function buildBriefFields(brief) {
+    const fields = DIMENSIONS.map(function (d) {
+      return {
+        key: d.key, label: d.full, color: d.color, placeholder: d.placeholder,
+        value: String((brief && brief[d.key]) || '')
+      };
+    });
+    fields.push({
+      key: 'summary', label: '一句话总结', color: '#6366F1',
+      placeholder: '用一句话概括这条知识', value: String((brief && brief.summary) || '')
+    });
+    return fields;
   }
   function calcStreak() {
     const dates = {};
@@ -1358,6 +1376,9 @@
     const status = getReviewStatus(note.reviewStatus);
     const createdText = formatDateTime(note.createdAt);
     const updatedText = formatDateTime(note.updatedAt);
+    const viewMode = state.detail.viewMode || 'full';
+    const brief = note.brief || null;
+    const hasBrief = hasBriefContent(brief);
     const groups = DIMENSION_GROUPS.map(function (g) {
       const dims = DIMENSIONS.filter(function (d) { return d.group === g.key; }).map(function (d) {
         const val = note[d.key] || '';
@@ -1376,6 +1397,44 @@
         '<div class="detail-source">' + esc(note.sourceText) + '</div></div>'
       : '<div class="detail-block source-block card"><div class="block-title block-title--row"><div class="source-title"><span>原文内容</span></div><span class="block-count">未填写</span></div>' +
         '<div class="source-empty"><div class="source-empty__text">这条知识还没有填写原文内容</div><div class="source-empty__action" data-action="edit-note">去补充原文</div></div></div>';
+
+    const briefGroups = DIMENSION_GROUPS.map(function (g) {
+      const dims = DIMENSIONS.filter(function (d) { return d.group === g.key; }).map(function (d) {
+        const val = (brief && brief[d.key]) || '';
+        return '<div class="detail-section card' + (val.trim() ? '' : ' is-empty') + '" style="border-left-color:' + (val.trim() ? d.color : '#E5EAF2') + ';">' +
+          '<div class="detail-section__head"><div class="detail-section__badge" style="background:' + d.softColor + ';color:' + d.color + ';">' + esc(d.label) + '</div>' +
+          '<div class="detail-section__name">' + esc(d.name) + '</div>' +
+          (val.trim() ? '' : '<div class="detail-section__empty">待补充</div>') + '</div>' +
+          (val.trim() ? '<div class="detail-section__content">' + esc(val) + '</div>' : '<div class="detail-section__placeholder">精简内容待补充</div>') + '</div>';
+      }).join('');
+      return '<div class="detail-group"><div class="detail-group__head"><div class="detail-group__title">' + esc(g.label) + '</div><div class="detail-group__line"></div></div>' + dims + '</div>';
+    }).join('');
+    const briefViewHtml = hasBrief
+      ? '<div class="detail-block brief-block card">' +
+          '<div class="block-title block-title--row"><span>精简知识</span><span class="brief-edit-btn" data-action="open-brief-editor">编辑精简知识</span></div>' +
+          briefGroups +
+          (brief && String(brief.summary || '').trim() ? '<div class="brief-summary"><div class="brief-summary__label">一句话总结</div><div class="brief-summary__text">' + esc(brief.summary) + '</div></div>' : '') +
+        '</div>'
+      : '<div class="brief-empty card">' +
+          '<div class="brief-empty__icon">✂️</div>' +
+          '<div class="brief-empty__title">这条知识还没有精简版本</div>' +
+          '<div class="brief-empty__desc">用一句话和七个维度提炼核心，方便快速回顾；不会自动压缩完整知识。</div>' +
+          '<button class="primary-btn brief-empty__btn" data-action="open-brief-editor">创建精简知识</button>' +
+        '</div>';
+    const briefEditorSheet = state.detail.briefEditorOpen ? (
+      '<div class="sheet-mask" data-mask="brief"><div class="sheet brief-sheet"><div class="sheet-handle"></div>' +
+      '<div class="sheet-head"><div><div class="sheet-title">' + (hasBrief ? '编辑精简知识' : '创建精简知识') + '</div><div class="sheet-subtitle">只保存精简内容，不影响完整知识</div></div>' +
+      '<div class="sheet-close" data-action="close-brief-editor">×</div></div>' +
+      '<div class="brief-sheet-body">' +
+      buildBriefFields(brief).map(function (f, i) {
+        return '<div class="brief-field"><div class="brief-field__label" style="color:' + f.color + ';">' + esc(f.label) + '</div>' +
+          '<textarea class="brief-field__input" data-brief-index="' + i + '" placeholder="' + esc(f.placeholder) + '">' + esc(f.value) + '</textarea></div>';
+      }).join('') +
+      '</div>' +
+      '<div class="sheet-actions"><button class="ghost-btn" data-action="close-brief-editor">取消</button>' +
+      '<button class="primary-btn" data-action="save-brief">保存精简知识</button></div>' +
+      '<div class="safe-spacer"></div></div></div>'
+    ) : '';
 
     const reviewSheet = state.detail.reviewOpen ? (
       '<div class="sheet-mask" data-mask="review">' +
@@ -1419,19 +1478,25 @@
       '<div class="detail-progress"><div class="detail-progress__head"><span>七维完整度</span><span class="detail-progress__value">' + comp.filled + '/7</span></div>' +
       '<div class="detail-progress__track"><div class="detail-progress__bar" style="width:' + comp.percent + '%;background:' + domain.color + ';"></div></div></div>' +
       '</div>' +
-      '<div class="detail-quick"><div class="quick-action" data-action="open-review-sheet">' +
-      '<div class="quick-action__icon quick-action__icon--review">◷</div>' +
-      '<div class="quick-action__body"><div class="quick-action__title">复习这条知识</div>' +
-      '<div class="quick-action__desc" style="color:' + status.color + ';">' + esc(formatReviewHint(note.reviewDate)) + ' · ' + esc(status.label) + '</div></div>' +
-      '<div class="chevron-right"></div></div></div>' +
-      sourceHtml +
-      groups + tagsHtml +
+      '<div class="detail-mode-switch">' +
+      '<div class="detail-mode-switch__item' + (viewMode === 'full' ? ' is-active' : '') + '" data-action="switch-detail-mode" data-mode="full">完整知识</div>' +
+      '<div class="detail-mode-switch__item' + (viewMode === 'brief' ? ' is-active' : '') + '" data-action="switch-detail-mode" data-mode="brief">精简知识</div>' +
+      '</div>' +
+      (viewMode === 'full'
+        ? '<div class="detail-quick"><div class="quick-action" data-action="open-review-sheet">' +
+          '<div class="quick-action__icon quick-action__icon--review">◷</div>' +
+          '<div class="quick-action__body"><div class="quick-action__title">复习这条知识</div>' +
+          '<div class="quick-action__desc" style="color:' + status.color + ';">' + esc(formatReviewHint(note.reviewDate)) + ' · ' + esc(status.label) + '</div></div>' +
+          '<div class="chevron-right"></div></div></div>' +
+          sourceHtml +
+          groups + tagsHtml
+        : briefViewHtml) +
       '<div class="detail-footnote">最后更新：' + esc(updatedText || createdText) + '</div>' +
       '<div class="detail-bottom-space"></div>' +
       '</div>' +
       '<div class="detail-footer"><button class="ghost-btn detail-footer__edit" data-action="edit-note">编辑</button>' +
       '<button class="primary-btn detail-footer__review" data-action="open-review-sheet">开始复习</button></div>' +
-      reviewSheet + moreSheet +
+      reviewSheet + moreSheet + briefEditorSheet +
       '</div>';
   }
   function rateNoteStatus(rating) {
@@ -1729,6 +1794,8 @@
         render({ keepScroll: true });
         return;
       case 'open-note':
+        state.detail.viewMode = 'full';
+        state.detail.briefEditorOpen = false;
         goSub('note-detail', { id: el.dataset.id });
         return;
       case 'edit-note':
@@ -1748,6 +1815,32 @@
         state.detail.moreOpen = true; render(); return;
       case 'close-note-more':
         state.detail.moreOpen = false; render(); return;
+      case 'switch-detail-mode':
+        state.detail.viewMode = el.dataset.mode === 'brief' ? 'brief' : 'full';
+        state.detail.briefEditorOpen = false;
+        render();
+        return;
+      case 'open-brief-editor':
+        state.detail.briefEditorOpen = true;
+        render();
+        return;
+      case 'close-brief-editor':
+        state.detail.briefEditorOpen = false;
+        render();
+        return;
+      case 'save-brief': {
+        const id = state.params && state.params.id;
+        if (!id) return;
+        const brief = {};
+        const els = app.querySelectorAll('.brief-field__input');
+        BRIEF_KEYS_WEB.forEach(function (k, i) { brief[k] = els[i] ? els[i].value : ''; });
+        saveBrief(id, brief);
+        state.detail.briefEditorOpen = false;
+        state.detail.viewMode = 'brief';
+        render();
+        toast('精简知识已保存');
+        return;
+      }
       case 'open-review-sheet':
         state.detail.reviewOpen = true; state.detail.customOpen = false;
         state.detail.customDate = '';
@@ -1818,6 +1911,7 @@
     else if (mask === 'log') state.learning.logOpen = false;
     else if (mask === 'review') { state.detail.reviewOpen = false; state.detail.customOpen = false; }
     else if (mask === 'more') state.detail.moreOpen = false;
+    else if (mask === 'brief') state.detail.briefEditorOpen = false;
     render({ keepScroll: true });
     return true;
   }
