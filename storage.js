@@ -9,6 +9,7 @@ const DB = (function () {
       records: [],
       briefRecords: [],
       qaRecords: [],
+      relations: [],
       learning: [],
       settings: { dailyCount: DEFAULT_DAILY_COUNT },
       dailyTask: null,
@@ -27,6 +28,7 @@ const DB = (function () {
       base.records = Array.isArray(base.records) ? base.records : [];
       base.briefRecords = Array.isArray(base.briefRecords) ? base.briefRecords : [];
       base.qaRecords = Array.isArray(base.qaRecords) ? base.qaRecords : [];
+      base.relations = Array.isArray(base.relations) ? base.relations : [];
       base.learning = Array.isArray(base.learning) ? base.learning : [];
       base.settings = Object.assign({ dailyCount: DEFAULT_DAILY_COUNT }, base.settings || {});
       return base;
@@ -71,6 +73,52 @@ function listNotes() {
 
 function getNote(id) {
   return DB.load().notes.find(n => n.id === id) || null;
+}
+
+// ---------- 知识关联（与云端 relations 语义兼容的本地边存储）----------
+function relationPairKey(idA, idB) {
+  return [String(idA || ''), String(idB || '')].sort().join('__');
+}
+
+function listRelations() {
+  return DB.load().relations;
+}
+
+// 从 notes.relatedIds 派生关系边，供旧数据/旧备份兼容使用。
+function relationsFromNotes(notes) {
+  const result = [];
+  const seen = {};
+  (notes || []).forEach(function (note) {
+    const ids = Array.isArray(note.relatedIds) ? note.relatedIds : [];
+    ids.forEach(function (other) {
+      if (!other || other === note.id) return;
+      const key = relationPairKey(note.id, other);
+      if (seen[key]) return;
+      seen[key] = true;
+      result.push({
+        id: 'rel_' + key,
+        fromId: note.id,
+        toId: other,
+        pairKey: key,
+        createdAt: ''
+      });
+    });
+  });
+  return result;
+}
+
+// 导出时合并 relations 与 notes.relatedIds，保证旧数据也能带出关系边且不重复。
+function collectRelationsForExport(db) {
+  const map = {};
+  (db.relations || []).forEach(function (rel) {
+    if (!rel || !rel.fromId || !rel.toId || rel.fromId === rel.toId) return;
+    const key = relationPairKey(rel.fromId, rel.toId);
+    map[key] = Object.assign({}, rel, { pairKey: key });
+  });
+  relationsFromNotes(db.notes).forEach(function (rel) {
+    if (!map[rel.pairKey]) map[rel.pairKey] = rel;
+  });
+  return Object.keys(map).map(function (key) { return map[key]; });
 }
 
 // 精简知识（brief）子字段，与云端 lib/validation.js 保持一致。
@@ -166,6 +214,12 @@ function deleteNote(id) {
   db.records = db.records.filter(r => r.noteId !== id);
   db.briefRecords = db.briefRecords.filter(r => r.noteId !== id);
   db.qaRecords = db.qaRecords.filter(r => r.noteId !== id);
+  db.relations = db.relations.filter(r => r.fromId !== id && r.toId !== id);
+  db.notes.forEach(function (note) {
+    if (Array.isArray(note.relatedIds)) {
+      note.relatedIds = note.relatedIds.filter(function (relatedId) { return relatedId !== id; });
+    }
+  });
   DB.save(db);
 }
 
@@ -291,6 +345,7 @@ function saveSettings(patch) {
 // ---------- 导出 / 导入 ----------
 function exportJSON() {
   const db = DB.load();
+  const relations = collectRelationsForExport(db);
   return JSON.stringify({
     format: 'pkm-backup',
     version: 1,
@@ -301,6 +356,7 @@ function exportJSON() {
       reviewRecords: db.records.length,
       briefReviewRecords: db.briefRecords.length,
       qaRecords: db.qaRecords.length,
+      relations: relations.length,
       learningRecords: db.learning.length
     },
     data: {
@@ -308,6 +364,7 @@ function exportJSON() {
       review_records: db.records.map(cleanForExport),
       brief_review_records: db.briefRecords.map(cleanForExport),
       qa_records: db.qaRecords.map(cleanForExport),
+      relations: relations.map(cleanForExport),
       learning_records: db.learning.map(cleanForExport)
     },
     web: {
@@ -451,6 +508,14 @@ function looksLikeQaRecord(obj) {
     obj.mastered !== undefined || obj.weak !== undefined || obj.nextSteps !== undefined);
 }
 
+// 知识关联边：有 fromId/toId 或 pairKey，不能误当知识卡片
+function looksLikeRelation(obj) {
+  return isPlainObject(obj) && (
+    (obj.fromId !== undefined && obj.toId !== undefined) ||
+    obj.pairKey !== undefined
+  );
+}
+
 function looksLikeLearning(obj) {
   return isPlainObject(obj) && obj.type !== 'quiz_answer' && obj.noteId === undefined &&
     (obj.type === 'learning' || typeof obj.minutes === 'number');
@@ -458,7 +523,7 @@ function looksLikeLearning(obj) {
 
 // 知识卡片：有标题/正文/七维等字段且不是答题记录
 function looksLikeNote(obj) {
-  if (!isPlainObject(obj) || looksLikeRecord(obj) || looksLikeQaRecord(obj)) return false;
+  if (!isPlainObject(obj) || looksLikeRecord(obj) || looksLikeQaRecord(obj) || looksLikeRelation(obj)) return false;
   return obj.title !== undefined || obj.sourceText !== undefined || obj.what !== undefined ||
     obj.principle !== undefined || obj.reviewDate !== undefined || obj.categoryId !== undefined;
 }
@@ -469,6 +534,7 @@ function collectImportPayload(parsed) {
   const records = [];
   const briefRecords = [];
   const qaRecords = [];
+  const relations = [];
   const learning = [];
   let settings = null;
   let dailyTask = null;
@@ -476,6 +542,7 @@ function collectImportPayload(parsed) {
   function addNote(raw) { if (isPlainObject(raw)) notes.push(raw); }
   function addBrief(raw) { if (isPlainObject(raw)) briefRecords.push(raw); }
   function addQa(raw) { if (isPlainObject(raw)) qaRecords.push(raw); }
+  function addRelation(raw) { if (isPlainObject(raw)) relations.push(raw); }
   function addRecord(raw) {
     if (!isPlainObject(raw)) return;
     if (raw.type === 'brief_review') addBrief(raw);
@@ -499,6 +566,8 @@ function collectImportPayload(parsed) {
     if (Array.isArray(obj.briefRecords)) obj.briefRecords.forEach(addBrief);
     if (Array.isArray(obj.qa_records)) obj.qa_records.forEach(addQa);
     if (Array.isArray(obj.qaRecords)) obj.qaRecords.forEach(addQa);
+    if (Array.isArray(obj.relations)) obj.relations.forEach(addRelation);
+    if (Array.isArray(obj.relationRecords)) obj.relationRecords.forEach(addRelation);
     if (Array.isArray(obj.learning_records)) obj.learning_records.forEach(addLearning);
     if (Array.isArray(obj.learningRecords)) obj.learningRecords.forEach(addLearning);
     if (isPlainObject(obj.data)) addContainer(obj.data);
@@ -509,6 +578,7 @@ function collectImportPayload(parsed) {
       if (isPlainObject(item) && (item.format === 'pkm-backup' || item.data)) addContainer(item);
       else if (looksLikeBriefRecord(item)) addBrief(item);
       else if (looksLikeQaRecord(item)) addQa(item);
+      else if (looksLikeRelation(item)) addRelation(item);
       else if (looksLikeRecord(item)) addRecord(item);
       else if (looksLikeLearning(item)) addLearning(item);
       else if (looksLikeNote(item)) addNote(item);
@@ -516,15 +586,16 @@ function collectImportPayload(parsed) {
     });
   } else if (isPlainObject(parsed)) {
     addContainer(parsed);
-    if (!notes.length && !records.length && !briefRecords.length && !qaRecords.length && !learning.length) {
+    if (!notes.length && !records.length && !briefRecords.length && !qaRecords.length && !relations.length && !learning.length) {
       if (looksLikeBriefRecord(parsed)) addBrief(parsed);
       else if (looksLikeQaRecord(parsed)) addQa(parsed);
+      else if (looksLikeRelation(parsed)) addRelation(parsed);
       else if (looksLikeRecord(parsed)) addRecord(parsed);
       else if (looksLikeLearning(parsed)) addLearning(parsed);
       else if (looksLikeNote(parsed)) addNote(parsed);
     }
   }
-  return { notes, records, briefRecords, qaRecords, learning, settings, dailyTask };
+  return { notes, records, briefRecords, qaRecords, relations, learning, settings, dailyTask };
 }
 
 // 导入：兼容「网页版导出」与「微信小程序备份」（data.notes / data.review_records）
@@ -538,6 +609,7 @@ function importJSON(text) {
   const seenBriefIds = {};
   const seenQaIds = {};
   const seenLearningIds = {};
+  const noteIdMap = {};
   db.notes = collected.notes.map(function (raw) {
     const note = Object.assign({}, raw);
     if (!note.id && raw._id) note.id = String(raw._id);
@@ -545,6 +617,11 @@ function importJSON(text) {
     note.id = String(note.id);
     if (seenNoteIds[note.id]) note.id = DB.uid('n');
     seenNoteIds[note.id] = true;
+    [raw._id, raw.id].forEach(function (sourceId) {
+      if (sourceId === undefined || sourceId === null || sourceId === '') return;
+      const key = String(sourceId);
+      if (!noteIdMap[key]) noteIdMap[key] = note.id;
+    });
     if (!note.tags) note.tags = [];
     note.tags = normalizeTags(note.tags);
     if (!note.reviewStatus) note.reviewStatus = 'unmastered';
@@ -602,6 +679,63 @@ function importJSON(text) {
     rec.updatedAt = toDateTimeISO(rec.updatedAt) || rec.createdAt;
     return rec;
   });
+  const relationMap = {};
+  const usedRelationIds = {};
+  function addImportedRelation(fromId, toId, raw) {
+    if (!fromId || !toId || fromId === toId) return;
+    const key = relationPairKey(fromId, toId);
+    if (relationMap[key]) return;
+    const rec = Object.assign({}, raw || {});
+    if (!rec.id && raw && raw._id) rec.id = String(raw._id);
+    if (!rec.id) rec.id = 'rel_' + key;
+    if (usedRelationIds[rec.id]) rec.id = 'rel_' + key;
+    let suffix = 2;
+    while (usedRelationIds[rec.id]) {
+      rec.id = 'rel_' + key + '__' + suffix;
+      suffix += 1;
+    }
+    usedRelationIds[rec.id] = true;
+    rec.fromId = fromId;
+    rec.toId = toId;
+    rec.pairKey = key;
+    rec.createdAt = toDateTimeISO(rec.createdAt) || '';
+    relationMap[key] = rec;
+  }
+  collected.relations.forEach(function (raw) {
+    if (!raw || typeof raw !== 'object') return;
+    addImportedRelation(
+      noteIdMap[String(raw.fromId || '')],
+      noteIdMap[String(raw.toId || '')],
+      raw
+    );
+  });
+  // 旧备份只有 notes.relatedIds 时，按现有字段兼容派生关系边。
+  db.notes.forEach(function (note) {
+    const ids = Array.isArray(note.relatedIds) ? note.relatedIds : [];
+    ids.forEach(function (rawId) {
+      addImportedRelation(note.id, noteIdMap[String(rawId || '')], null);
+    });
+  });
+  const relationAdjacency = {};
+  Object.keys(relationMap).forEach(function (key) {
+    const rel = relationMap[key];
+    relationAdjacency[rel.fromId] = relationAdjacency[rel.fromId] || {};
+    relationAdjacency[rel.toId] = relationAdjacency[rel.toId] || {};
+    relationAdjacency[rel.fromId][rel.toId] = true;
+    relationAdjacency[rel.toId][rel.fromId] = true;
+  });
+  db.notes.forEach(function (note) {
+    const ids = {};
+    (Array.isArray(note.relatedIds) ? note.relatedIds : []).forEach(function (rawId) {
+      const mapped = noteIdMap[String(rawId || '')];
+      if (mapped && mapped !== note.id) ids[mapped] = true;
+    });
+    Object.keys(relationAdjacency[note.id] || {}).forEach(function (id) {
+      if (id !== note.id) ids[id] = true;
+    });
+    note.relatedIds = Object.keys(ids).slice(0, 20);
+  });
+  db.relations = Object.keys(relationMap).map(function (key) { return relationMap[key]; });
   db.learning = collected.learning.map(function (raw) {
     const rec = Object.assign({}, raw);
     if (!rec.id && raw._id) rec.id = String(raw._id);
@@ -623,6 +757,7 @@ function importJSON(text) {
     records: db.records.length,
     briefRecords: db.briefRecords.length,
     qaRecords: db.qaRecords.length,
+    relations: db.relations.length,
     learning: db.learning.length
   };
 }
