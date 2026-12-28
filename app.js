@@ -20,6 +20,7 @@
     },
     review: { tab: 'today', domainId: '', settingsOpen: false },
     briefReview: { tab: 'review', index: 0 },
+    qa: { filterNoteId: '', formOpen: false, editingId: '', formNoteId: '' },
     answer: null,
     edit: null,
     detail: { reviewOpen: false, customOpen: false, customDate: '', moreOpen: false, viewMode: 'full', briefEditorOpen: false },
@@ -188,6 +189,24 @@
     return publishedNotes()
       .filter(function (n) { return hasBriefContent(n.brief); })
       .sort(function (a, b) { return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime(); });
+  }
+  // ---- 主观问答训练记录 ----
+  const QA_DIMENSION_KEYS = ['what', 'why', 'principle', 'relation', 'reflection', 'application', 'thought'];
+  function qaModeLabel(mode) {
+    return mode === 'quick' ? '精简版快速训练' : '完整版深度训练';
+  }
+  function qaRecordsSorted() {
+    return listQaRecords().slice().sort(function (a, b) {
+      return new Date(b.trainedAt || b.createdAt || 0).getTime() - new Date(a.trainedAt || a.createdAt || 0).getTime();
+    });
+  }
+  function qaInputDateTime(value) {
+    const d = parseDateValue(value) || new Date();
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function qaField(inputId) {
+    const el = document.getElementById(inputId);
+    return el ? String(el.value || '') : '';
   }
   function calcStreak() {
     const dates = {};
@@ -408,6 +427,7 @@
     else if (state.route === 'profile') html = renderProfile();
     else if (state.route === 'review') html = renderReview();
     else if (state.route === 'brief-review') html = renderBriefReview();
+    else if (state.route === 'qa-records') html = renderQaRecords();
     else if (state.route === 'answer') html = renderAnswer();
     else if (state.route === 'note-edit') html = renderNoteEdit();
     else if (state.route === 'note-detail') html = renderNoteDetail();
@@ -912,6 +932,7 @@
     const overdueCount = overdueNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
     const masteredCount = masteredNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
     const briefCount = briefReviewNotes().length;
+    const qaCount = listQaRecords().length;
     const tab = state.review.tab;
     const counts = { practice: poolAll.length, today: daily.total, wrong: wrongCount, overdue: overdueCount, mastered: masteredCount };
     const tabs = [
@@ -1013,6 +1034,11 @@
       '<div class="brief-entry__body"><div class="brief-entry__title">精简知识复习</div>' +
       '<div class="brief-entry__desc">只看已填写精简知识的知识' + (briefCount ? '（' + briefCount + ' 条）' : '') + '；独立记录，不影响正式复习</div></div>' +
       '<div class="chevron-right"></div></div>' +
+      '<div class="brief-entry card" data-action="open-qa-records">' +
+      '<div class="brief-entry__icon">🎙️</div>' +
+      '<div class="brief-entry__body"><div class="brief-entry__title">主观问答训练记录</div>' +
+      '<div class="brief-entry__desc">记录豆包训练结果' + (qaCount ? '（' + qaCount + ' 条）' : '') + '；独立于正式复习</div></div>' +
+      '<div class="chevron-right"></div></div>' +
       '<div class="domain-scroll"><div class="domain-list">' + domainChips + '</div></div>' +
       '<div class="tab-scroll"><div class="tab-list">' + tabHtml + '</div></div>' +
       content +
@@ -1111,6 +1137,124 @@
     return '<div class="pkm-page" id="view-brief-review">' +
       pageHeader('精简知识复习', { back: true }) +
       '<div class="page-content brief-review-page">' + tabsHtml + body + '</div></div>';
+  }
+
+  // ---------------- 主观问答训练记录 ----------------
+  function qaRecordFieldHTML(label, value) {
+    if (!String(value || '').trim()) return '';
+    return '<div class="qa-record__section"><div class="qa-record__label">' + esc(label) + '</div>' +
+      '<div class="qa-record__text">' + esc(value) + '</div></div>';
+  }
+
+  function renderQaFormSheet() {
+    const editing = state.qa.editingId ? getQaRecord(state.qa.editingId) : null;
+    const notes = allNotes().slice().sort(function (a, b) {
+      return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
+    });
+    let selectedNoteId = editing ? editing.noteId : (state.qa.formNoteId || state.qa.filterNoteId || (notes[0] && notes[0].id) || '');
+    const noteExists = notes.some(function (n) { return n.id === selectedNoteId; });
+    let noteOptions = '';
+    if (selectedNoteId && !noteExists) {
+      noteOptions += '<option value="' + esc(selectedNoteId) + '" selected>' +
+        esc((editing && editing.title) || '已删除的知识') + '（已删除）</option>';
+    }
+    noteOptions += notes.map(function (n) {
+      return '<option value="' + esc(n.id) + '"' + (n.id === selectedNoteId ? ' selected' : '') + '>' + esc(n.title || '未命名知识') + '</option>';
+    }).join('');
+    const mode = editing && editing.mode === 'quick' ? 'quick' : 'deep';
+    const trainedAt = qaInputDateTime(editing ? editing.trainedAt : new Date());
+    const dims = editing ? (editing.dimensions || []) : QA_DIMENSION_KEYS;
+    const value = function (key) {
+      return editing ? String(editing[key] || '') : '';
+    };
+    return '<div class="sheet-mask" data-mask="qa"><div class="sheet qa-sheet"><div class="sheet-handle"></div>' +
+      '<div class="sheet-head"><div><div class="sheet-title">' + (editing ? '编辑训练记录' : '新增训练记录') + '</div>' +
+      '<div class="sheet-subtitle">只记录个人训练结果，不影响正式复习</div></div>' +
+      '<div class="sheet-close" data-action="qa-close">×</div></div>' +
+      '<div class="qa-sheet-body">' +
+      '<div class="qa-field"><div class="qa-field__label">关联知识</div>' +
+      '<select id="qa-note-select" class="qa-input">' + noteOptions + '</select></div>' +
+      '<div class="qa-field"><div class="qa-field__label">训练方式</div>' +
+      '<select id="qa-mode-select" class="qa-input">' +
+      '<option value="deep"' + (mode === 'deep' ? ' selected' : '') + '>完整版深度训练</option>' +
+      '<option value="quick"' + (mode === 'quick' ? ' selected' : '') + '>精简版快速训练（需已有精简知识）</option>' +
+      '</select></div>' +
+      '<div class="qa-field"><div class="qa-field__label">训练时间</div>' +
+      '<input id="qa-trained-at" class="qa-input" type="datetime-local" value="' + esc(trainedAt) + '"></div>' +
+      '<div class="qa-field"><div class="qa-field__label">本次训练涉及的维度</div><div class="qa-checks">' +
+      DIMENSIONS.map(function (d) {
+        return '<label class="qa-check"><input type="checkbox" data-qa-dim="' + d.key + '"' +
+          (dims.indexOf(d.key) > -1 ? ' checked' : '') + '><span>' + esc(d.full) + '</span></label>';
+      }).join('') + '</div></div>' +
+      '<div class="qa-field"><div class="qa-field__label">已经理解和掌握的内容</div>' +
+      '<textarea id="qa-mastered" class="qa-textarea" rows="3">' + esc(value('mastered')) + '</textarea></div>' +
+      '<div class="qa-field"><div class="qa-field__label">理解不足或容易遗忘的内容</div>' +
+      '<textarea id="qa-weak" class="qa-textarea" rows="3">' + esc(value('weak')) + '</textarea></div>' +
+      '<div class="qa-field"><div class="qa-field__label">本次训练总结</div>' +
+      '<textarea id="qa-summary" class="qa-textarea" rows="3">' + esc(value('summary')) + '</textarea></div>' +
+      '<div class="qa-field"><div class="qa-field__label">下一步学习建议</div>' +
+      '<textarea id="qa-next" class="qa-textarea" rows="3">' + esc(value('nextSteps')) + '</textarea></div>' +
+      '<div class="qa-field"><div class="qa-field__label">用户补充反思</div>' +
+      '<textarea id="qa-reflection" class="qa-textarea" rows="3">' + esc(value('reflection')) + '</textarea></div>' +
+      '</div>' +
+      '<div class="sheet-actions"><button class="ghost-btn" data-action="qa-close">取消</button>' +
+      '<button class="primary-btn" data-action="qa-save">保存训练记录</button></div>' +
+      '<div class="safe-spacer"></div></div></div>';
+  }
+
+  function renderQaRecords() {
+    const filterNoteId = state.qa.filterNoteId || '';
+    const allRecords = qaRecordsSorted();
+    const records = filterNoteId ? allRecords.filter(function (r) { return r.noteId === filterNoteId; }) : allRecords;
+    const notes = allNotes().slice().sort(function (a, b) {
+      return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
+    });
+    const filterOptions = '<option value="">全部知识</option>' + notes.map(function (n) {
+      return '<option value="' + esc(n.id) + '"' + (n.id === filterNoteId ? ' selected' : '') + '>' + esc(n.title || '未命名知识') + '</option>';
+    }).join('');
+
+    let listHtml = '';
+    if (records.length) {
+      listHtml = records.map(function (record) {
+        const note = record.noteId ? getNote(record.noteId) : null;
+        const title = record.title || (note && note.title) || '未命名知识';
+        const dims = (record.dimensions || []).map(function (key) {
+          const dim = DIMENSIONS.filter(function (d) { return d.key === key; })[0];
+          return dim ? '<span class="qa-dim-chip">' + esc(dim.full) + '</span>' : '';
+        }).join('');
+        return '<div class="qa-record card">' +
+          '<div class="qa-record__head"><div class="qa-record__title">' + esc(title) + '</div>' +
+          '<button class="qa-record__edit" data-action="qa-edit" data-id="' + esc(record.id) + '">编辑</button></div>' +
+          '<div class="qa-record__meta"><span class="qa-mode">' + esc(qaModeLabel(record.mode)) + '</span>' +
+          '<span>' + esc(formatDateTime(record.trainedAt)) + '</span></div>' +
+          (dims ? '<div class="qa-record__dims">' + dims + '</div>' : '') +
+          qaRecordFieldHTML('已经理解和掌握的内容', record.mastered) +
+          qaRecordFieldHTML('理解不足或容易遗忘的内容', record.weak) +
+          qaRecordFieldHTML('本次训练总结', record.summary) +
+          qaRecordFieldHTML('下一步学习建议', record.nextSteps) +
+          qaRecordFieldHTML('用户补充反思', record.reflection) +
+          '<div class="qa-record__actions"><button class="ghost-btn qa-record__delete" data-action="qa-delete" data-id="' + esc(record.id) + '">删除记录</button></div>' +
+          '</div>';
+      }).join('');
+    } else {
+      listHtml = emptyStateHTML({
+        title: filterNoteId ? '这条知识还没有训练记录' : '还没有训练记录',
+        desc: '完成一轮豆包主观问答训练后，把结果记录在这里。',
+        actionText: '新增训练记录', action: 'qa-new', icon: 'review'
+      });
+    }
+
+    return '<div class="pkm-page" id="view-qa-records">' +
+      pageHeader('主观问答训练记录', { back: true }) +
+      '<div class="page-content qa-page">' +
+      '<div class="qa-top card"><div class="qa-top__title">独立训练记录</div>' +
+      '<div class="qa-top__desc">完整版和精简版训练都可以记录；训练记录不改变正式复习计划。</div></div>' +
+      '<div class="qa-toolbar"><select id="qa-filter-note" class="qa-input qa-filter">' + filterOptions + '</select>' +
+      '<button class="primary-btn qa-add-btn" data-action="qa-new">新增训练记录</button></div>' +
+      listHtml +
+      '</div>' +
+      (state.qa.formOpen ? renderQaFormSheet() : '') +
+      '</div>';
   }
 
   // ---------------- 答题 ----------------
@@ -1604,7 +1748,11 @@
       '<button class="ghost-btn doubao-card__btn" data-action="copy-doubao-quick">复制快速训练</button>' +
       '<button class="primary-btn doubao-card__btn" data-action="copy-doubao-deep">复制深度训练</button>' +
       '</div>' +
-      '<div class="doubao-card__hint">复制训练内容 → 打开手机豆包 App → 粘贴发送 → 开始训练</div></div>' +
+      '<div class="doubao-card__hint">复制训练内容 → 打开手机豆包 App → 粘贴发送 → 开始训练</div>' +
+      '<div class="qa-links">' +
+      '<button class="qa-link" data-action="qa-new" data-id="' + esc(note.id) + '">记录本次训练</button>' +
+      '<button class="qa-link" data-action="qa-open-note" data-id="' + esc(note.id) + '">查看训练记录</button>' +
+      '</div></div>' +
       (viewMode === 'full'
         ? '<div class="detail-quick"><div class="quick-action" data-action="open-review-sheet">' +
           '<div class="quick-action__icon quick-action__icon--review">◷</div>' +
@@ -1646,6 +1794,7 @@
     const notes = allNotes();
     const records = listRecords();
     const briefRecords = listBriefRecords();
+    const qaRecords = listQaRecords();
     const learning = listLearning();
     const settings = getSettings();
     const lastExport = settings.lastExportAt ? formatDateTime(settings.lastExportAt) : '尚未导出';
@@ -1665,8 +1814,8 @@
       '<div class="section-head backup-list-head"><div><div class="section-title">当前本地数据</div><div class="section-subtitle">最近导出时间：' + esc(lastExport) + '</div></div></div>' +
       '<div class="backup-item card"><div class="backup-item__head"><div class="backup-item__icon">JSON</div>' +
       '<div class="backup-item__meta"><div class="backup-item__date">' + notes.length + ' 条知识 · ' + records.length + ' 条答题记录</div>' +
-      '<div class="backup-item__sub">' + briefRecords.length + ' 条精简复习记录 · ' + learning.length + ' 条学习时长记录</div>' +
-      '<div class="backup-item__sub">导出格式：PKM JSON v1（含 data.notes / data.review_records / data.brief_review_records / data.learning_records）</div></div></div></div>' +
+      '<div class="backup-item__sub">' + briefRecords.length + ' 条精简复习记录 · ' + qaRecords.length + ' 条训练记录 · ' + learning.length + ' 条学习时长记录</div>' +
+      '<div class="backup-item__sub">导出格式：PKM JSON v1（含 data.notes / data.review_records / data.brief_review_records / data.qa_records / data.learning_records）</div></div></div></div>' +
       '<input class="import-file-hidden" id="import-file" type="file" accept=".json,.jsonl,.ndjson,.txt,application/json">' +
       '<div class="card help-card"><div class="help-card__head" data-action="toggle-backup-help">' +
       '<div class="help-card__title">备份与恢复说明</div><div class="help-card__toggle">' + (helpOpen ? '收起' : '展开') + '</div></div>' +
@@ -1702,11 +1851,12 @@
     reader.onload = function () {
       try {
         const res = importJSON(String(reader.result || ''));
-        if (!res.notes && !res.records && !res.briefRecords && !res.learning) {
+        if (!res.notes && !res.records && !res.briefRecords && !res.qaRecords && !res.learning) {
           alert('文件已解析，但未识别到知识或答题记录。\n请确认文件为 PKM 备份/导出，或「每行一条 JSON」的笔记导出文件。');
         } else {
           alert('导入成功：' + res.notes + ' 条知识、' + res.records + ' 条答题记录' +
             (res.briefRecords ? '、' + res.briefRecords + ' 条精简复习记录' : '') +
+            (res.qaRecords ? '、' + res.qaRecords + ' 条训练记录' : '') +
             (res.learning ? '、' + res.learning + ' 条学习记录' : ''));
         }
         event.target.value = '';
@@ -1812,6 +1962,48 @@
     copyText(text, mode === 'quick' ? '已复制快速训练内容，去豆包 App 粘贴' : '已复制深度训练内容，去豆包 App 粘贴');
   }
 
+  function saveQaForm() {
+    const editing = state.qa.editingId ? getQaRecord(state.qa.editingId) : null;
+    const noteId = qaField('qa-note-select');
+    const note = noteId ? getNote(noteId) : null;
+    if (!note && !editing) { toast('请选择关联知识'); return; }
+    const mode = qaField('qa-mode-select') === 'quick' ? 'quick' : 'deep';
+    if (mode === 'quick' && note && !hasBriefContent(note.brief)) {
+      toast('该知识没有精简知识，请选择完整版深度训练');
+      return;
+    }
+    const dims = [];
+    Array.from(app.querySelectorAll('[data-qa-dim]')).forEach(function (el) {
+      if (el.checked && QA_DIMENSION_KEYS.indexOf(el.dataset.qaDim) > -1) dims.push(el.dataset.qaDim);
+    });
+    const trainedRaw = qaField('qa-trained-at');
+    let trainedAt = trainedRaw ? new Date(trainedRaw) : new Date();
+    if (isNaN(trainedAt.getTime())) trainedAt = new Date();
+    const patch = {
+      noteId: noteId || (editing && editing.noteId) || '',
+      title: note ? (note.title || '未命名知识') : ((editing && editing.title) || '未命名知识'),
+      mode: mode,
+      trainedAt: trainedAt.toISOString(),
+      dimensions: dims,
+      mastered: qaField('qa-mastered').trim(),
+      weak: qaField('qa-weak').trim(),
+      summary: qaField('qa-summary').trim(),
+      nextSteps: qaField('qa-next').trim(),
+      reflection: qaField('qa-reflection').trim()
+    };
+    if (editing) {
+      updateQaRecord(editing.id, patch);
+      toast('训练记录已更新');
+    } else {
+      addQaRecord(patch);
+      toast('训练记录已保存');
+    }
+    state.qa.formOpen = false;
+    state.qa.editingId = '';
+    state.qa.formNoteId = '';
+    render();
+  }
+
   // ---------------- 事件处理 ----------------
   function handleAction(action, el) {
     switch (action) {
@@ -1852,6 +2044,65 @@
       case 'brief-review-restart':
         state.briefReview.index = 0;
         render();
+        return;
+      case 'open-qa-records':
+        state.qa.filterNoteId = '';
+        state.qa.formOpen = false;
+        state.qa.editingId = '';
+        state.qa.formNoteId = '';
+        goSub('qa-records', {});
+        return;
+      case 'qa-open-note': {
+        const id = el.dataset.id || '';
+        state.qa.filterNoteId = id;
+        state.qa.formOpen = false;
+        state.qa.editingId = '';
+        state.qa.formNoteId = '';
+        if (state.route === 'qa-records') render();
+        else goSub('qa-records', { noteId: id });
+        return;
+      }
+      case 'qa-new': {
+        if (!allNotes().length) { toast('请先创建知识'); return; }
+        const id = el.dataset.id || state.qa.filterNoteId || '';
+        state.qa.filterNoteId = id;
+        state.qa.formOpen = true;
+        state.qa.editingId = '';
+        state.qa.formNoteId = id;
+        if (state.route === 'qa-records') render();
+        else goSub('qa-records', { noteId: id });
+        return;
+      }
+      case 'qa-edit': {
+        const record = getQaRecord(el.dataset.id);
+        if (!record) return;
+        state.qa.formOpen = true;
+        state.qa.editingId = record.id;
+        state.qa.formNoteId = record.noteId || '';
+        render();
+        return;
+      }
+      case 'qa-delete': {
+        const id = el.dataset.id;
+        if (!id) return;
+        if (!confirm('确认删除这条训练记录？删除后不可恢复。')) return;
+        deleteQaRecord(id);
+        if (state.qa.editingId === id) {
+          state.qa.formOpen = false;
+          state.qa.editingId = '';
+        }
+        render();
+        toast('训练记录已删除');
+        return;
+      }
+      case 'qa-close':
+        state.qa.formOpen = false;
+        state.qa.editingId = '';
+        state.qa.formNoteId = '';
+        render();
+        return;
+      case 'qa-save':
+        saveQaForm();
         return;
       case 'open-backup': goSub('backup', {}); return;
       case 'open-help': goSub('help', {}); return;
@@ -2112,6 +2363,7 @@
     else if (mask === 'review') { state.detail.reviewOpen = false; state.detail.customOpen = false; }
     else if (mask === 'more') state.detail.moreOpen = false;
     else if (mask === 'brief') state.detail.briefEditorOpen = false;
+    else if (mask === 'qa') { state.qa.formOpen = false; state.qa.editingId = ''; }
     render({ keepScroll: true });
     return true;
   }
@@ -2203,6 +2455,7 @@
     if (t.id === 'log-minutes') { state.learning.logMinutes = Number(t.value) || 0; return; }
     if (t.id === 'detail-custom-date') { state.detail.customDate = t.value; return; }
     if (t.id === 'edit-domain' && state.edit) { state.edit.categoryId = t.value; return; }
+    if (t.id === 'qa-filter-note') { state.qa.filterNoteId = t.value; render({ keepScroll: true }); return; }
   });
 
   // 启动

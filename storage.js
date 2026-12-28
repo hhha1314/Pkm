@@ -8,6 +8,7 @@ const DB = (function () {
       notes: [],
       records: [],
       briefRecords: [],
+      qaRecords: [],
       learning: [],
       settings: { dailyCount: DEFAULT_DAILY_COUNT },
       dailyTask: null,
@@ -25,6 +26,7 @@ const DB = (function () {
       base.notes = Array.isArray(base.notes) ? base.notes : [];
       base.records = Array.isArray(base.records) ? base.records : [];
       base.briefRecords = Array.isArray(base.briefRecords) ? base.briefRecords : [];
+      base.qaRecords = Array.isArray(base.qaRecords) ? base.qaRecords : [];
       base.learning = Array.isArray(base.learning) ? base.learning : [];
       base.settings = Object.assign({ dailyCount: DEFAULT_DAILY_COUNT }, base.settings || {});
       return base;
@@ -73,6 +75,7 @@ function getNote(id) {
 
 // 精简知识（brief）子字段，与云端 lib/validation.js 保持一致。
 const BRIEF_KEYS = ['what', 'why', 'principle', 'relation', 'reflection', 'application', 'thought', 'summary'];
+const QA_DIMENSION_KEYS = ['what', 'why', 'principle', 'relation', 'reflection', 'application', 'thought'];
 
 // 精简知识：可选对象，本阶段不限制长度、不截断，仅清洗空值与换行。
 // 返回 undefined 表示「未提供」（调用方据此保留旧值或不写字段）。
@@ -162,6 +165,7 @@ function deleteNote(id) {
   db.notes = db.notes.filter(n => n.id !== id);
   db.records = db.records.filter(r => r.noteId !== id);
   db.briefRecords = db.briefRecords.filter(r => r.noteId !== id);
+  db.qaRecords = db.qaRecords.filter(r => r.noteId !== id);
   DB.save(db);
 }
 
@@ -205,6 +209,44 @@ function addBriefRecord(rec) {
     type: 'brief_review',
     createdAt: new Date().toISOString()
   }, rec));
+  DB.save(db);
+}
+
+// ---------- 主观问答训练记录（独立于正式复习与精简复习）----------
+function listQaRecords() {
+  return DB.load().qaRecords;
+}
+
+function getQaRecord(id) {
+  return DB.load().qaRecords.find(r => r.id === id) || null;
+}
+
+function addQaRecord(rec) {
+  const db = DB.load();
+  const now = new Date().toISOString();
+  const record = Object.assign({
+    id: DB.uid('qa'),
+    type: 'qa_training',
+    createdAt: now,
+    updatedAt: now
+  }, rec);
+  db.qaRecords.push(record);
+  DB.save(db);
+  return record;
+}
+
+function updateQaRecord(id, patch) {
+  const db = DB.load();
+  const record = db.qaRecords.find(r => r.id === id);
+  if (!record) return null;
+  Object.assign(record, patch || {}, { id: record.id, type: 'qa_training', updatedAt: new Date().toISOString() });
+  DB.save(db);
+  return record;
+}
+
+function deleteQaRecord(id) {
+  const db = DB.load();
+  db.qaRecords = db.qaRecords.filter(r => r.id !== id);
   DB.save(db);
 }
 
@@ -258,12 +300,14 @@ function exportJSON() {
       notes: db.notes.length,
       reviewRecords: db.records.length,
       briefReviewRecords: db.briefRecords.length,
+      qaRecords: db.qaRecords.length,
       learningRecords: db.learning.length
     },
     data: {
       notes: db.notes.map(cleanForExport),
       review_records: db.records.map(cleanForExport),
       brief_review_records: db.briefRecords.map(cleanForExport),
+      qa_records: db.qaRecords.map(cleanForExport),
       learning_records: db.learning.map(cleanForExport)
     },
     web: {
@@ -382,15 +426,29 @@ function toDateKey(value) {
   return '';
 }
 
+// 把各种日期时间值规范成 ISO 字符串（用于训练时间）
+function toDateTimeISO(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (isPlainObject(value) && value.$date !== undefined) value = value.$date;
+  const d = new Date(value);
+  return isNaN(d.getTime()) ? '' : d.toISOString();
+}
+
 // 旧备份记录（答题记录）：有 noteId / correct / type=quiz_answer
 function looksLikeRecord(obj) {
-  return isPlainObject(obj) && obj.type !== 'brief_review' &&
+  return isPlainObject(obj) && obj.type !== 'brief_review' && obj.type !== 'qa_training' &&
     (typeof obj.noteId === 'string' || typeof obj.correct === 'boolean' || obj.type === 'quiz_answer');
 }
 
 // 精简复习记录：独立类型，不能混入正式答题记录
 function looksLikeBriefRecord(obj) {
   return isPlainObject(obj) && (obj.type === 'brief_review' || obj.briefRating !== undefined);
+}
+
+// 主观问答训练记录：独立类型，不能混入正式答题或精简复习记录
+function looksLikeQaRecord(obj) {
+  return isPlainObject(obj) && (obj.type === 'qa_training' || obj.trainedAt !== undefined ||
+    obj.mastered !== undefined || obj.weak !== undefined || obj.nextSteps !== undefined);
 }
 
 function looksLikeLearning(obj) {
@@ -400,7 +458,7 @@ function looksLikeLearning(obj) {
 
 // 知识卡片：有标题/正文/七维等字段且不是答题记录
 function looksLikeNote(obj) {
-  if (!isPlainObject(obj) || looksLikeRecord(obj)) return false;
+  if (!isPlainObject(obj) || looksLikeRecord(obj) || looksLikeQaRecord(obj)) return false;
   return obj.title !== undefined || obj.sourceText !== undefined || obj.what !== undefined ||
     obj.principle !== undefined || obj.reviewDate !== undefined || obj.categoryId !== undefined;
 }
@@ -410,15 +468,18 @@ function collectImportPayload(parsed) {
   const notes = [];
   const records = [];
   const briefRecords = [];
+  const qaRecords = [];
   const learning = [];
   let settings = null;
   let dailyTask = null;
 
   function addNote(raw) { if (isPlainObject(raw)) notes.push(raw); }
   function addBrief(raw) { if (isPlainObject(raw)) briefRecords.push(raw); }
+  function addQa(raw) { if (isPlainObject(raw)) qaRecords.push(raw); }
   function addRecord(raw) {
     if (!isPlainObject(raw)) return;
     if (raw.type === 'brief_review') addBrief(raw);
+    else if (raw.type === 'qa_training') addQa(raw);
     else records.push(raw);
   }
   function addLearning(raw) { if (isPlainObject(raw)) learning.push(raw); }
@@ -436,6 +497,8 @@ function collectImportPayload(parsed) {
     if (Array.isArray(obj.brief_review_records)) obj.brief_review_records.forEach(addBrief);
     if (Array.isArray(obj.briefReviewRecords)) obj.briefReviewRecords.forEach(addBrief);
     if (Array.isArray(obj.briefRecords)) obj.briefRecords.forEach(addBrief);
+    if (Array.isArray(obj.qa_records)) obj.qa_records.forEach(addQa);
+    if (Array.isArray(obj.qaRecords)) obj.qaRecords.forEach(addQa);
     if (Array.isArray(obj.learning_records)) obj.learning_records.forEach(addLearning);
     if (Array.isArray(obj.learningRecords)) obj.learningRecords.forEach(addLearning);
     if (isPlainObject(obj.data)) addContainer(obj.data);
@@ -445,6 +508,7 @@ function collectImportPayload(parsed) {
     parsed.forEach(function (item) {
       if (isPlainObject(item) && (item.format === 'pkm-backup' || item.data)) addContainer(item);
       else if (looksLikeBriefRecord(item)) addBrief(item);
+      else if (looksLikeQaRecord(item)) addQa(item);
       else if (looksLikeRecord(item)) addRecord(item);
       else if (looksLikeLearning(item)) addLearning(item);
       else if (looksLikeNote(item)) addNote(item);
@@ -452,14 +516,15 @@ function collectImportPayload(parsed) {
     });
   } else if (isPlainObject(parsed)) {
     addContainer(parsed);
-    if (!notes.length && !records.length && !briefRecords.length && !learning.length) {
+    if (!notes.length && !records.length && !briefRecords.length && !qaRecords.length && !learning.length) {
       if (looksLikeBriefRecord(parsed)) addBrief(parsed);
+      else if (looksLikeQaRecord(parsed)) addQa(parsed);
       else if (looksLikeRecord(parsed)) addRecord(parsed);
       else if (looksLikeLearning(parsed)) addLearning(parsed);
       else if (looksLikeNote(parsed)) addNote(parsed);
     }
   }
-  return { notes, records, briefRecords, learning, settings, dailyTask };
+  return { notes, records, briefRecords, qaRecords, learning, settings, dailyTask };
 }
 
 // 导入：兼容「网页版导出」与「微信小程序备份」（data.notes / data.review_records）
@@ -471,6 +536,7 @@ function importJSON(text) {
   const seenNoteIds = {};
   const seenRecordIds = {};
   const seenBriefIds = {};
+  const seenQaIds = {};
   const seenLearningIds = {};
   db.notes = collected.notes.map(function (raw) {
     const note = Object.assign({}, raw);
@@ -512,6 +578,30 @@ function importJSON(text) {
     if (!rec.createdAt) rec.createdAt = new Date().toISOString();
     return rec;
   });
+  db.qaRecords = collected.qaRecords.map(function (raw) {
+    const rec = Object.assign({}, raw);
+    if (!rec.id && raw._id) rec.id = String(raw._id);
+    if (!rec.id) rec.id = DB.uid('qa');
+    rec.id = String(rec.id);
+    if (seenQaIds[rec.id]) rec.id = DB.uid('qa');
+    seenQaIds[rec.id] = true;
+    rec.type = 'qa_training';
+    rec.noteId = String(rec.noteId || '');
+    rec.mode = rec.mode === 'quick' ? 'quick' : 'deep';
+    rec.title = String(rec.title || '');
+    rec.dimensions = Array.isArray(rec.dimensions) ? rec.dimensions.filter(function (key) {
+      return QA_DIMENSION_KEYS.indexOf(key) > -1;
+    }) : [];
+    rec.mastered = String(rec.mastered || '');
+    rec.weak = String(rec.weak || '');
+    rec.summary = String(rec.summary || '');
+    rec.nextSteps = String(rec.nextSteps || '');
+    rec.reflection = String(rec.reflection || '');
+    rec.trainedAt = toDateTimeISO(rec.trainedAt) || new Date().toISOString();
+    rec.createdAt = toDateTimeISO(rec.createdAt) || new Date().toISOString();
+    rec.updatedAt = toDateTimeISO(rec.updatedAt) || rec.createdAt;
+    return rec;
+  });
   db.learning = collected.learning.map(function (raw) {
     const rec = Object.assign({}, raw);
     if (!rec.id && raw._id) rec.id = String(raw._id);
@@ -532,6 +622,7 @@ function importJSON(text) {
     notes: db.notes.length,
     records: db.records.length,
     briefRecords: db.briefRecords.length,
+    qaRecords: db.qaRecords.length,
     learning: db.learning.length
   };
 }
