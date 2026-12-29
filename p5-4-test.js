@@ -246,6 +246,8 @@ test('知识详情移除精简切换、快速训练、训练记录操作区和�
   assert.ok(text.indexOf('豆包主观问答训练') >= 0);
   assert.ok(text.indexOf('复制深度训练') >= 0);
   assert.ok(text.indexOf('关联知识') >= 0);
+  assert.ok(text.indexOf('豆包主观问答训练') < text.indexOf('关联知识'), '关联知识应位于豆包主观问答训练下方');
+  assert.ok(text.indexOf('关联知识') < text.indexOf('原文内容'), '关联知识应位于原文内容之前');
   assert.strictEqual(text.indexOf('精简知识') === -1, true);
   assert.strictEqual(text.indexOf('复制快速训练') === -1, true);
   assert.strictEqual(text.indexOf('记录本次训练') === -1, true);

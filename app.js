@@ -2284,11 +2284,11 @@
       '</div>' +
       '<div class="doubao-card__hint">复制训练内容 → 打开手机豆包 App → 粘贴发送 → 开始训练</div>' +
       '</div>' +
+      relationSectionHTML(note) +
       (viewMode === 'full'
         ? sourceHtml +
           groups + tagsHtml
         : briefViewHtml) +
-      relationSectionHTML(note) +
       '<div class="detail-footnote">最后更新：' + esc(updatedText || createdText) + '</div>' +
       '<div class="detail-bottom-space"></div>' +
       '</div>' +
