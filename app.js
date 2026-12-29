@@ -2168,7 +2168,6 @@
     }
     const domain = getDomain(note.categoryId);
     const comp = noteCompleteness(note);
-    const status = getReviewStatus(note.reviewStatus);
     const createdText = formatDateTime(note.createdAt);
     const updatedText = formatDateTime(note.updatedAt);
     const viewMode = state.detail.viewMode || 'full';
@@ -2274,29 +2273,19 @@
       '<div class="detail-progress__track"><div class="detail-progress__bar" style="width:' + comp.percent + '%;background:' + domain.color + ';"></div></div></div>' +
       '</div>' +
       '<div class="detail-mode-switch">' +
-      '<div class="detail-mode-switch__item' + (viewMode === 'full' ? ' is-active' : '') + '" data-action="switch-detail-mode" data-mode="full">完整知识</div>' +
-      '<div class="detail-mode-switch__item' + (viewMode === 'brief' ? ' is-active' : '') + '" data-action="switch-detail-mode" data-mode="brief">精简知识</div>' +
+      '<div class="detail-mode-switch__item is-active">完整知识</div>' +
       '</div>' +
       '<div class="doubao-card card">' +
       '<div class="doubao-card__head"><div><div class="doubao-card__title">豆包主观问答训练</div>' +
       '<div class="doubao-card__desc">复制训练内容后粘贴到豆包 App 开始训练</div></div>' +
       '<div class="doubao-card__badge">手动复制</div></div>' +
       '<div class="doubao-card__actions">' +
-      '<button class="ghost-btn doubao-card__btn" data-action="copy-doubao-quick">复制快速训练</button>' +
       '<button class="primary-btn doubao-card__btn" data-action="copy-doubao-deep">复制深度训练</button>' +
       '</div>' +
       '<div class="doubao-card__hint">复制训练内容 → 打开手机豆包 App → 粘贴发送 → 开始训练</div>' +
-      '<div class="qa-links">' +
-      '<button class="qa-link" data-action="qa-new" data-id="' + esc(note.id) + '">记录本次训练</button>' +
-      '<button class="qa-link" data-action="qa-open-note" data-id="' + esc(note.id) + '">查看训练记录</button>' +
-      '</div></div>' +
+      '</div>' +
       (viewMode === 'full'
-        ? '<div class="detail-quick"><div class="quick-action" data-action="open-review-sheet">' +
-          '<div class="quick-action__icon quick-action__icon--review">◷</div>' +
-          '<div class="quick-action__body"><div class="quick-action__title">复习这条知识</div>' +
-          '<div class="quick-action__desc" style="color:' + status.color + ';">' + esc(formatReviewHint(note.reviewDate)) + ' · ' + esc(status.label) + '</div></div>' +
-          '<div class="chevron-right"></div></div></div>' +
-          sourceHtml +
+        ? sourceHtml +
           groups + tagsHtml
         : briefViewHtml) +
       relationSectionHTML(note) +
