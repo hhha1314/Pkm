@@ -1,4 +1,4 @@
-// PKM 网页版 - 主逻辑（复刻微信小程序页面：首页/知识库/学习/我的/复习中心/答题/编辑/详情/备份/帮助）
+// PKM 网页版 - 主逻辑（复刻微信小程序页面：首页/知识库/复习中心/我的/答题/编辑/详情/备份/帮助）
 (function () {
   const app = document.getElementById('app');
 
@@ -735,7 +735,7 @@
     const tabs = [
       { route: 'home', label: '首页', icon: 'home' },
       { route: 'library', label: '知识库', icon: 'library' },
-      { route: 'learning', label: '学习', icon: 'learning' },
+      { route: 'review', label: '复习中心', icon: 'review' },
       { route: 'profile', label: '我的', icon: 'profile' }
     ];
     return '<nav class="tabbar"><div class="tabbar__inner">' + tabs.map(function (t) {
@@ -796,8 +796,13 @@
   }
 
   // ---------------- 路由 ----------------
-  function isTabRoute(route) { return ['home', 'library', 'learning', 'profile'].indexOf(route) > -1; }
+  function isTabRoute(route) { return ['home', 'library', 'review', 'profile'].indexOf(route) > -1; }
   function goTab(route) {
+    if (!isTabRoute(route)) return;
+    if (route === 'review') {
+      state.review.tab = 'today';
+      state.review.domainId = '';
+    }
     state.stack = [];
     state.route = route;
     state.params = {};
@@ -834,7 +839,6 @@
     let html = '';
     if (state.route === 'home') html = renderHome();
     else if (state.route === 'library') html = renderLibrary();
-    else if (state.route === 'learning') html = renderLearning();
     else if (state.route === 'profile') html = renderProfile();
     else if (state.route === 'review') html = renderReview();
     else if (state.route === 'brief-review') html = renderBriefReview();
@@ -907,7 +911,7 @@
       '</div></div>' +
       '<div class="stat-grid">' +
       '<div class="stat-card card card-press" data-action="go-tab" data-tab="library"><div class="stat-card__value">' + total + '</div><div class="stat-card__label">知识总量</div><div class="stat-card__hint">全部知识卡片</div></div>' +
-      '<div class="stat-card card card-press" data-action="go-tab" data-tab="learning"><div class="stat-card__value stat-card__value--green">' + weekNew + '</div><div class="stat-card__label">本周新增</div><div class="stat-card__hint">持续输入</div></div>' +
+      '<div class="stat-card card"><div class="stat-card__value stat-card__value--green">' + weekNew + '</div><div class="stat-card__label">本周新增</div><div class="stat-card__hint">持续输入</div></div>' +
       '<div class="stat-card card card-press" data-action="open-review"><div class="stat-card__value stat-card__value--orange">' + due + '</div><div class="stat-card__label">待复习</div><div class="stat-card__hint">今日 + 逾期</div></div>' +
       '</div>' +
       '<div class="section"><div class="section-head"><div><div class="section-title">八大知识领域</div><div class="section-subtitle">选择一个领域，开始构建你的知识地图</div></div></div>' +
@@ -1010,7 +1014,7 @@
       '</div>';
   }
 
-  // ---------------- 学习中心 ----------------
+  // ---------------- 学习中心（历史实现，已移除用户入口与路由分发） ----------------
   function getMonthCells(year, month, selectedDate) {
     const today = todayKey();
     const first = new Date(year, month - 1, 1);
@@ -1180,7 +1184,6 @@
     const due = dueNotes().length;
     const weekStart = startOfWeekKey(todayKey());
     const weekNew = notes.filter(function (n) { return n.createdAt && dateKeyOf(n.createdAt) >= weekStart; }).length;
-    const ls = learningStats();
     const draftCount = notes.length - published.length;
     const percent = notes.length ? Math.round(published.length * 100 / notes.length) : 0;
     const groups = [
@@ -1221,7 +1224,7 @@
       '<div class="sync-body"><div class="sync-title">本地保存正常</div><div class="sync-desc">数据已保存在当前浏览器（localStorage），建议定期导出备份</div></div>' +
       '<div class="sync-action">数据备份</div></div>' +
       '<div class="library-overview card"><div class="overview-head"><div><div class="overview-title">我的知识库</div>' +
-      '<div class="overview-sub">本周新增 ' + weekNew + ' 条 · 累计学习 ' + ls.totalMinutes + ' 分钟</div></div>' +
+      '<div class="overview-sub">本周新增 ' + weekNew + ' 条</div></div>' +
       '<div class="overview-link" data-action="open-review">复习<div class="chevron-right"></div></div></div>' +
       '<div class="overview-bar"><div class="overview-bar__fill" style="width:' + percent + '%;"></div></div>' +
       '<div class="overview-foot"><span>' + draftCount + ' 篇草稿待完善</span><span>' + mastered + ' 条已掌握</span></div></div>' +
@@ -1336,6 +1339,16 @@
     return list.map(function (item, index) { return decorateReviewItem(item, index + 1); });
   }
 
+  function reviewModulesHTML() {
+    return '<div class="review-modules" aria-label="复习模块">' +
+      '<button class="review-module-btn" data-action="review-tab" data-tab="today">知识复习</button>' +
+      '<button class="review-module-btn" data-action="start-daily-quiz">每日选择题</button>' +
+      '<button class="review-module-btn" data-action="open-qa-records">豆包主观问答</button>' +
+      '<button class="review-module-btn" data-action="review-tab" data-tab="wrong">错题重练</button>' +
+      '<button class="review-module-btn" data-action="review-tab" data-tab="practice">随时练</button>' +
+      '</div>';
+  }
+
   function renderReview() {
     const task = ensureDailyTask();
     const daily = dailyView(task);
@@ -1429,8 +1442,9 @@
     ) : '';
 
     return '<div class="pkm-page" id="view-review">' +
-      pageHeader('复习中心', { back: true }) +
-      '<div class="page-content review-page">' +
+      pageHeader('复习中心') +
+      '<div class="page-content page-with-tabbar review-page">' +
+      reviewModulesHTML() +
       '<div class="quiz-hero"><div class="quiz-hero__top"><div>' +
       '<div class="quiz-hero__eyebrow">今日复习</div>' +
       '<div class="quiz-hero__title">' + (daily.status === 'completed' ? '今日任务已完成' : '每日选择题练习') + '</div></div>' +
@@ -2541,9 +2555,7 @@
       case 'go-tab': goTab(el.dataset.tab); return;
       case 'go-library-tab': goTab('library'); return;
       case 'open-review':
-        state.review.tab = 'today';
-        state.review.domainId = '';
-        goSub('review', { tab: 'today' });
+        goTab('review');
         return;
       case 'open-brief-review':
         state.briefReview.tab = 'review';
@@ -2687,7 +2699,7 @@
       }
       case 'profile-menu': {
         const key = el.dataset.key;
-        if (key === 'review') goSub('review', { tab: 'today' });
+        if (key === 'review') goTab('review');
         else if (key === 'backup') goSub('backup', {});
         else if (key === 'help') goSub('help', {});
         else if (key === 'ai') alert('AI 能力暂未接入（网页版暂不提供）');

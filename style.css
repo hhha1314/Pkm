@@ -5302,3 +5302,21 @@ img { max-width: 100%; }
 .tag-input-row .tag-input { flex: 1; }
 .review-custom input[type="date"] { flex: 1; margin-left: 8px; }
 .import-file-hidden { display: none; }
+#view-review .review-modules {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 2px 0 9px;
+}
+#view-review .review-module-btn {
+  height: 38px;
+  padding: 0 4px;
+  border: 0.5px solid #e9edf4;
+  border-radius: 12px;
+  background: #ffffff;
+  color: #40506a;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  box-shadow: 0 4px 12px rgba(30, 58, 138, 0.04);
+}
