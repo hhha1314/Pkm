@@ -2324,6 +2324,7 @@
     const qaRecords = listQaRecords();
     const learning = listLearning();
     const settings = getSettings();
+    const dailyQuizDays = Object.keys(listDailyQuizRecords()).length;
     const lastExport = settings.lastExportAt ? formatDateTime(settings.lastExportAt) : '尚未导出';
     const helpOpen = state.backup.helpOpen;
     return '<div class="pkm-page" id="view-backup">' +
@@ -2331,24 +2332,25 @@
       '<div class="page-content backup-page">' +
       '<div class="backup-hero"><div class="backup-hero__eyebrow">本地 JSON 备份</div>' +
       '<div class="backup-hero__title">把长期积累，安全地留住。</div>' +
-      '<div class="backup-hero__desc">知识、标签、学习与复习记录可以打包为一个 JSON 文件，保存在你的设备上。导入兼容旧微信小程序备份格式。</div>' +
+      '<div class="backup-hero__desc">知识、标签、学习与复习记录、每日选择题记录可以打包为一个 JSON 文件，保存在你的设备上。导入兼容旧微信小程序备份格式。</div>' +
       '<div class="backup-hero__actions">' +
       '<button class="backup-hero__primary" data-action="export-data">导出 JSON 备份</button>' +
       '<button class="backup-hero__secondary" data-action="choose-import">导入 JSON</button></div></div>' +
       '<div class="backup-tip"><div class="backup-tip__icon">✓</div><div class="backup-tip__body">' +
       '<div class="backup-tip__title">数据只保存在你的浏览器</div>' +
-      '<div class="backup-tip__desc">本网页版没有后端，换设备或清浏览器缓存前请先导出备份。导入时会按当前文件整体覆盖本地数据。</div></div></div>' +
+      '<div class="backup-tip__desc">本网页版没有后端，换设备或清浏览器缓存前请先导出备份。导入时会按当前文件整体覆盖本地主数据；备份包含每日选择题记录时也会一并恢复。</div></div></div>' +
       '<div class="section-head backup-list-head"><div><div class="section-title">当前本地数据</div><div class="section-subtitle">最近导出时间：' + esc(lastExport) + '</div></div></div>' +
       '<div class="backup-item card"><div class="backup-item__head"><div class="backup-item__icon">JSON</div>' +
       '<div class="backup-item__meta"><div class="backup-item__date">' + notes.length + ' 条知识 · ' + records.length + ' 条答题记录</div>' +
       '<div class="backup-item__sub">' + briefRecords.length + ' 条精简复习记录 · ' + qaRecords.length + ' 条训练记录 · ' + learning.length + ' 条学习时长记录</div>' +
-      '<div class="backup-item__sub">导出格式：PKM JSON v1（含 data.notes / data.review_records / data.brief_review_records / data.qa_records / data.learning_records）</div></div></div></div>' +
+      '<div class="backup-item__sub">每日选择题记录 ' + dailyQuizDays + ' 天</div>' +
+      '<div class="backup-item__sub">导出格式：PKM JSON v1（含 data.notes / data.review_records / data.brief_review_records / data.qa_records / data.learning_records / web.dailyQuizRecords）</div></div></div></div>' +
       '<input class="import-file-hidden" id="import-file" type="file" accept=".json,.jsonl,.ndjson,.txt,application/json">' +
       '<div class="card help-card"><div class="help-card__head" data-action="toggle-backup-help">' +
       '<div class="help-card__title">备份与恢复说明</div><div class="help-card__toggle">' + (helpOpen ? '收起' : '展开') + '</div></div>' +
       (helpOpen ? '<div class="help-card__body">' +
-      '<div class="help-step"><span class="help-step__num">1</span><span>导出文件包含知识、答题记录和学习时长记录，不包含任何账号隐私信息。</span></div>' +
-      '<div class="help-step"><span class="help-step__num">2</span><span>导入会整体替换当前浏览器中的数据；建议先导出一次作为安全备份。</span></div>' +
+      '<div class="help-step"><span class="help-step__num">1</span><span>导出文件包含知识、答题记录、学习时长记录和每日选择题记录，不包含任何账号隐私信息。</span></div>' +
+      '<div class="help-step"><span class="help-step__num">2</span><span>导入会整体替换当前浏览器中的主数据；如果备份包含每日选择题记录，也会一并恢复。建议先导出一次作为安全备份。</span></div>' +
       '<div class="help-step"><span class="help-step__num">3</span><span>支持标准 JSON、JSON 数组、每行一条 JSON（NDJSON）以及旧微信小程序备份（data.notes / data.review_records）。</span></div>' +
       '<div class="help-step"><span class="help-step__num">4</span><span>换设备时：在新设备打开本网页，导入之前导出的 JSON 文件即可恢复。</span></div>' +
       '</div>' : '') + '</div>' +
@@ -2378,13 +2380,14 @@
     reader.onload = function () {
       try {
         const res = importJSON(String(reader.result || ''));
-        if (!res.notes && !res.records && !res.briefRecords && !res.qaRecords && !res.learning) {
+        if (!res.notes && !res.records && !res.briefRecords && !res.qaRecords && !res.learning && !res.relations && !res.dailyQuizRecords) {
           alert('文件已解析，但未识别到知识或答题记录。\n请确认文件为 PKM 备份/导出，或「每行一条 JSON」的笔记导出文件。');
         } else {
           alert('导入成功：' + res.notes + ' 条知识、' + res.records + ' 条答题记录' +
             (res.briefRecords ? '、' + res.briefRecords + ' 条精简复习记录' : '') +
             (res.qaRecords ? '、' + res.qaRecords + ' 条训练记录' : '') +
-            (res.learning ? '、' + res.learning + ' 条学习记录' : ''));
+            (res.learning ? '、' + res.learning + ' 条学习记录' : '') +
+            (res.dailyQuizRecords ? '、' + res.dailyQuizRecords + ' 天每日选择题记录' : ''));
         }
         event.target.value = '';
         render({ keepScroll: true });

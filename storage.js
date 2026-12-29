@@ -534,6 +534,192 @@ function saveDailyQuizRecord(record) {
   return record;
 }
 
+function saveDailyQuizRecords(records) {
+  const clean = {};
+  Object.keys(records || {}).forEach(function (date) {
+    const record = records[date];
+    if (record && typeof record === 'object' && !Array.isArray(record)) clean[date] = record;
+  });
+  try {
+    localStorage.setItem(DAILY_QUIZ_STORAGE_KEY, JSON.stringify(clean));
+  } catch (e) {
+    console.error('[pkm-web] daily quiz save failed', e);
+  }
+  return clean;
+}
+
+function isValidDailyQuizDateKey(key) {
+  if (typeof key !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  const date = new Date(key + 'T00:00:00');
+  if (isNaN(date.getTime())) return false;
+  return date.getFullYear() === Number(key.slice(0, 4)) &&
+    date.getMonth() + 1 === Number(key.slice(5, 7)) &&
+    date.getDate() === Number(key.slice(8, 10));
+}
+
+function isStringArray(value) {
+  return Array.isArray(value) && value.every(function (item) { return typeof item === 'string'; });
+}
+
+function validateDailyQuizRecord(date, record) {
+  const prefix = 'dailyQuizRecords[' + date + ']';
+  if (!isPlainObject(record)) throw new Error(prefix + ' 必须是对象');
+  if (record.date !== date) throw new Error(prefix + '.date 必须与日期键一致');
+  if (!Array.isArray(record.questionIds) || !Array.isArray(record.questions)) {
+    throw new Error(prefix + ' 缺少 questionIds/questions 数组');
+  }
+  if (record.questionIds.length !== record.questions.length) {
+    throw new Error(prefix + ' 的 questionIds 与 questions 数量不一致');
+  }
+  const seenIds = {};
+  record.questions.forEach(function (question, index) {
+    const qPrefix = prefix + '.questions[' + index + ']';
+    if (!isPlainObject(question)) throw new Error(qPrefix + ' 必须是对象');
+    if (typeof question.id !== 'string' || !question.id) throw new Error(qPrefix + '.id 无效');
+    if (question.id !== record.questionIds[index]) {
+      throw new Error(prefix + ' 的 questionIds 与 questions 顺序不一致');
+    }
+    if (seenIds[question.id]) throw new Error(prefix + ' 存在重复题目 ID: ' + question.id);
+    seenIds[question.id] = true;
+    if (typeof question.noteId !== 'string' || !question.noteId) throw new Error(qPrefix + '.noteId 无效');
+    if (typeof question.field !== 'string' || !question.field) throw new Error(qPrefix + '.field 无效');
+    if (typeof question.stem !== 'string') throw new Error(qPrefix + '.stem 无效');
+    if (!Array.isArray(question.options) || !question.options.length) {
+      throw new Error(qPrefix + '.options 无效');
+    }
+    question.options.forEach(function (option, optionIndex) {
+      if (!isPlainObject(option) || typeof option.key !== 'string' || typeof option.text !== 'string') {
+        throw new Error(qPrefix + '.options[' + optionIndex + '] 无效');
+      }
+    });
+    if (typeof question.answerKey !== 'string' || typeof question.answerText !== 'string') {
+      throw new Error(qPrefix + ' 缺少有效答案字段');
+    }
+  });
+  if (!isPlainObject(record.answers)) throw new Error(prefix + '.answers 必须是对象');
+  const answerIds = Object.keys(record.answers);
+  answerIds.forEach(function (questionId) {
+    if (!seenIds[questionId]) throw new Error(prefix + ' 的 answers 引用了不存在的题目: ' + questionId);
+    const answer = record.answers[questionId];
+    const aPrefix = prefix + '.answers.' + questionId;
+    if (!isPlainObject(answer)) throw new Error(aPrefix + ' 必须是对象');
+    if (typeof answer.questionId !== 'string' || answer.questionId !== questionId) {
+      throw new Error(aPrefix + '.questionId 无效');
+    }
+    if (typeof answer.correct !== 'boolean') throw new Error(aPrefix + '.correct 必须是布尔值');
+    ['selectedKey', 'selectedText', 'answerKey', 'answerText'].forEach(function (key) {
+      if (typeof answer[key] !== 'string') throw new Error(aPrefix + '.' + key + ' 无效');
+    });
+    if (answer.explanation !== undefined && typeof answer.explanation !== 'string') {
+      throw new Error(aPrefix + '.explanation 无效');
+    }
+    if (answer.answeredAt !== undefined && typeof answer.answeredAt !== 'string') {
+      throw new Error(aPrefix + '.answeredAt 无效');
+    }
+  });
+  const expectedCompletedCount = answerIds.length;
+  const expectedCorrectCount = answerIds.filter(function (questionId) {
+    return record.answers[questionId].correct === true;
+  }).length;
+  const expectedWrongCount = answerIds.filter(function (questionId) {
+    return record.answers[questionId].correct === false;
+  }).length;
+  const expectedAccuracy = expectedCompletedCount
+    ? Math.round(expectedCorrectCount * 100 / expectedCompletedCount)
+    : 0;
+  const expectedStatus = record.questions.length === 0
+    ? 'empty'
+    : (expectedCompletedCount >= record.questions.length ? 'completed' : 'in_progress');
+  if (record.completedCount !== expectedCompletedCount) {
+    throw new Error(prefix + '.completedCount 与已回答题目数量不一致');
+  }
+  if (record.correctCount !== expectedCorrectCount) {
+    throw new Error(prefix + '.correctCount 与答对数量不一致');
+  }
+  if (record.wrongCount !== expectedWrongCount) {
+    throw new Error(prefix + '.wrongCount 与答错数量不一致');
+  }
+  if (record.accuracy !== expectedAccuracy) {
+    throw new Error(prefix + '.accuracy 与正确率不一致');
+  }
+  if (record.status !== expectedStatus) {
+    throw new Error(prefix + '.status 与题目数量/完成数量不一致');
+  }
+  if (record.answerIds !== undefined) {
+    if (!isStringArray(record.answerIds)) throw new Error(prefix + '.answerIds 无效');
+    const expected = answerIds.slice().sort();
+    const actual = record.answerIds.slice().sort();
+    if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+      throw new Error(prefix + '.answerIds 与 answers 不一致');
+    }
+  }
+  if (record.completedIds !== undefined) {
+    if (!isStringArray(record.completedIds)) throw new Error(prefix + '.completedIds 无效');
+    const expected = answerIds.slice().sort();
+    const actual = record.completedIds.slice().sort();
+    if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+      throw new Error(prefix + '.completedIds 与 answers 不一致');
+    }
+  }
+  ['completedCount', 'correctCount', 'wrongCount'].forEach(function (key) {
+    if (record[key] !== undefined && (!Number.isFinite(record[key]) || record[key] < 0)) {
+      throw new Error(prefix + '.' + key + ' 无效');
+    }
+  });
+  if (record.accuracy !== undefined &&
+    (!Number.isFinite(record.accuracy) || record.accuracy < 0 || record.accuracy > 100)) {
+    throw new Error(prefix + '.accuracy 无效');
+  }
+  if (record.status !== undefined && ['empty', 'in_progress', 'completed'].indexOf(record.status) < 0) {
+    throw new Error(prefix + '.status 无效');
+  }
+  if (record.createdAt !== undefined && typeof record.createdAt !== 'string') {
+    throw new Error(prefix + '.createdAt 无效');
+  }
+  if (record.updatedAt !== undefined && typeof record.updatedAt !== 'string') {
+    throw new Error(prefix + '.updatedAt 无效');
+  }
+}
+
+function validateDailyQuizRecords(records) {
+  if (!isPlainObject(records)) throw new Error('dailyQuizRecords 必须是对象');
+  Object.keys(records).forEach(function (date) {
+    if (!isValidDailyQuizDateKey(date)) throw new Error('dailyQuizRecords 日期键无效: ' + date);
+    validateDailyQuizRecord(date, records[date]);
+  });
+  return records;
+}
+
+function restoreStorageValue(key, raw) {
+  if (raw === null) {
+    if (typeof localStorage.removeItem === 'function') localStorage.removeItem(key);
+    else localStorage.setItem(key, '');
+  } else {
+    localStorage.setItem(key, raw);
+  }
+}
+
+function writeImportStorage(mainJson, dailyJson) {
+  const entries = [];
+  if (mainJson !== null) entries.push({ key: STORAGE_KEY, value: mainJson });
+  if (dailyJson !== null) entries.push({ key: DAILY_QUIZ_STORAGE_KEY, value: dailyJson });
+  if (!entries.length) return;
+  const previous = entries.map(function (entry) {
+    return { key: entry.key, value: localStorage.getItem(entry.key) };
+  });
+  try {
+    entries.forEach(function (entry) { localStorage.setItem(entry.key, entry.value); });
+  } catch (error) {
+    let rollbackError = null;
+    previous.forEach(function (entry) {
+      try { restoreStorageValue(entry.key, entry.value); }
+      catch (rollbackFailure) { rollbackError = rollbackFailure; }
+    });
+    const message = '导入保存失败，原数据已尽量恢复：' + (error && error.message ? error.message : String(error));
+    throw new Error(message + (rollbackError ? '（恢复失败：' + rollbackError.message + '）' : ''));
+  }
+}
+
 // ---------- 设置 ----------
 function getSettings() {
   return DB.load().settings;
@@ -549,6 +735,7 @@ function saveSettings(patch) {
 function exportJSON() {
   const db = DB.load();
   const relations = collectRelationsForExport(db);
+  const dailyQuizRecords = loadDailyQuizRecords();
   return JSON.stringify({
     format: 'pkm-backup',
     version: 1,
@@ -560,7 +747,8 @@ function exportJSON() {
       briefReviewRecords: db.briefRecords.length,
       qaRecords: db.qaRecords.length,
       relations: relations.length,
-      learningRecords: db.learning.length
+      learningRecords: db.learning.length,
+      dailyQuizDays: Object.keys(dailyQuizRecords).length
     },
     data: {
       notes: db.notes.map(cleanForExport),
@@ -572,7 +760,8 @@ function exportJSON() {
     },
     web: {
       settings: db.settings,
-      dailyTask: db.dailyTask
+      dailyTask: db.dailyTask,
+      dailyQuizRecords: dailyQuizRecords
     }
   }, null, 2);
 }
@@ -741,6 +930,8 @@ function collectImportPayload(parsed) {
   const learning = [];
   let settings = null;
   let dailyTask = null;
+  let dailyQuizRecords;
+  let hasMainPayload = false;
 
   function addNote(raw) { if (isPlainObject(raw)) notes.push(raw); }
   function addBrief(raw) { if (isPlainObject(raw)) briefRecords.push(raw); }
@@ -759,20 +950,31 @@ function collectImportPayload(parsed) {
     if (isPlainObject(obj.web)) {
       if (obj.web.settings) settings = obj.web.settings;
       if (obj.web.dailyTask) dailyTask = obj.web.dailyTask;
+      if (Object.prototype.hasOwnProperty.call(obj.web, 'settings')) hasMainPayload = true;
+      if (Object.prototype.hasOwnProperty.call(obj.web, 'dailyTask')) hasMainPayload = true;
+      if (Object.prototype.hasOwnProperty.call(obj.web, 'dailyQuizRecords')) {
+        dailyQuizRecords = obj.web.dailyQuizRecords;
+      }
     }
-    if (Array.isArray(obj.notes)) obj.notes.forEach(addNote);
-    if (Array.isArray(obj.review_records)) obj.review_records.forEach(addRecord);
-    if (Array.isArray(obj.reviewRecords)) obj.reviewRecords.forEach(addRecord);
-    if (Array.isArray(obj.records)) obj.records.forEach(addRecord);
-    if (Array.isArray(obj.brief_review_records)) obj.brief_review_records.forEach(addBrief);
-    if (Array.isArray(obj.briefReviewRecords)) obj.briefReviewRecords.forEach(addBrief);
-    if (Array.isArray(obj.briefRecords)) obj.briefRecords.forEach(addBrief);
-    if (Array.isArray(obj.qa_records)) obj.qa_records.forEach(addQa);
-    if (Array.isArray(obj.qaRecords)) obj.qaRecords.forEach(addQa);
-    if (Array.isArray(obj.relations)) obj.relations.forEach(addRelation);
-    if (Array.isArray(obj.relationRecords)) obj.relationRecords.forEach(addRelation);
-    if (Array.isArray(obj.learning_records)) obj.learning_records.forEach(addLearning);
-    if (Array.isArray(obj.learningRecords)) obj.learningRecords.forEach(addLearning);
+    if (Object.prototype.hasOwnProperty.call(obj, 'dailyQuizRecords')) {
+      dailyQuizRecords = obj.dailyQuizRecords;
+    }
+    if (Object.prototype.hasOwnProperty.call(obj, 'daily_quiz_records')) {
+      dailyQuizRecords = obj.daily_quiz_records;
+    }
+    if (Array.isArray(obj.notes)) { hasMainPayload = true; obj.notes.forEach(addNote); }
+    if (Array.isArray(obj.review_records)) { hasMainPayload = true; obj.review_records.forEach(addRecord); }
+    if (Array.isArray(obj.reviewRecords)) { hasMainPayload = true; obj.reviewRecords.forEach(addRecord); }
+    if (Array.isArray(obj.records)) { hasMainPayload = true; obj.records.forEach(addRecord); }
+    if (Array.isArray(obj.brief_review_records)) { hasMainPayload = true; obj.brief_review_records.forEach(addBrief); }
+    if (Array.isArray(obj.briefReviewRecords)) { hasMainPayload = true; obj.briefReviewRecords.forEach(addBrief); }
+    if (Array.isArray(obj.briefRecords)) { hasMainPayload = true; obj.briefRecords.forEach(addBrief); }
+    if (Array.isArray(obj.qa_records)) { hasMainPayload = true; obj.qa_records.forEach(addQa); }
+    if (Array.isArray(obj.qaRecords)) { hasMainPayload = true; obj.qaRecords.forEach(addQa); }
+    if (Array.isArray(obj.relations)) { hasMainPayload = true; obj.relations.forEach(addRelation); }
+    if (Array.isArray(obj.relationRecords)) { hasMainPayload = true; obj.relationRecords.forEach(addRelation); }
+    if (Array.isArray(obj.learning_records)) { hasMainPayload = true; obj.learning_records.forEach(addLearning); }
+    if (Array.isArray(obj.learningRecords)) { hasMainPayload = true; obj.learningRecords.forEach(addLearning); }
     if (isPlainObject(obj.data)) addContainer(obj.data);
   }
 
@@ -789,6 +991,12 @@ function collectImportPayload(parsed) {
     });
   } else if (isPlainObject(parsed)) {
     addContainer(parsed);
+    if (dailyQuizRecords === undefined && Object.keys(parsed).length &&
+      Object.keys(parsed).every(function (key) {
+        return /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(key) && isPlainObject(parsed[key]);
+      })) {
+      dailyQuizRecords = parsed;
+    }
     if (!notes.length && !records.length && !briefRecords.length && !qaRecords.length && !relations.length && !learning.length) {
       if (looksLikeBriefRecord(parsed)) addBrief(parsed);
       else if (looksLikeQaRecord(parsed)) addQa(parsed);
@@ -798,7 +1006,10 @@ function collectImportPayload(parsed) {
       else if (looksLikeNote(parsed)) addNote(parsed);
     }
   }
-  return { notes, records, briefRecords, qaRecords, relations, learning, settings, dailyTask };
+  return {
+    notes, records, briefRecords, qaRecords, relations, learning, settings, dailyTask,
+    dailyQuizRecords, hasMainPayload
+  };
 }
 
 // 导入：兼容「网页版导出」与「微信小程序备份」（data.notes / data.review_records）
@@ -806,6 +1017,13 @@ function collectImportPayload(parsed) {
 function importJSON(text) {
   const parsed = typeof text === 'string' ? parseImportText(text) : text;
   const collected = collectImportPayload(parsed);
+  const hasDailyQuizRecords = collected.dailyQuizRecords !== undefined;
+  if (hasDailyQuizRecords) validateDailyQuizRecords(collected.dailyQuizRecords);
+  const hasMainPayload = collected.hasMainPayload || Boolean(
+    collected.notes.length || collected.records.length || collected.briefRecords.length ||
+    collected.qaRecords.length || collected.relations.length || collected.learning.length ||
+    collected.settings || collected.dailyTask
+  );
   const db = DB.blank();
   const seenNoteIds = {};
   const seenRecordIds = {};
@@ -962,14 +1180,19 @@ function importJSON(text) {
   if (collected.settings) db.settings = Object.assign({}, db.settings, collected.settings);
   if (collected.dailyTask) db.dailyTask = collected.dailyTask;
   db.seeded = true;
-  DB.save(db);
+  writeImportStorage(
+    hasMainPayload ? JSON.stringify(db) : null,
+    hasDailyQuizRecords ? JSON.stringify(collected.dailyQuizRecords) : null
+  );
+  const dailyQuizDays = hasDailyQuizRecords ? Object.keys(collected.dailyQuizRecords).length : 0;
   return {
     notes: db.notes.length,
     records: db.records.length,
     briefRecords: db.briefRecords.length,
     qaRecords: db.qaRecords.length,
     relations: db.relations.length,
-    learning: db.learning.length
+    learning: db.learning.length,
+    dailyQuizRecords: dailyQuizDays
   };
 }
 
