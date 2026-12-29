@@ -213,7 +213,7 @@ test('复习中心五个模块按确认顺序展示', function () {
   assert.ok(text.indexOf('data-action="review-tab" data-tab="practice">随时练') >= 0);
 });
 
-test('复习中心原有五个内部 tab 与全部入口仍然保留', function () {
+test('复习中心保留五个内部 tab、移除精简知识复习并展示豆包训练卡', function () {
   resetHome();
   click('go-tab', { tab: 'review' });
   const text = html();
@@ -221,10 +221,16 @@ test('复习中心原有五个内部 tab 与全部入口仍然保留', function 
     assert.ok(text.indexOf('>' + label) >= 0 || text.indexOf(label) >= 0, '内部 tab 缺失: ' + label);
   });
   assert.ok(text.indexOf('data-action="start-daily-quiz"') >= 0);
-  assert.ok(text.indexOf('data-action="open-brief-review"') >= 0);
+  assert.ok(text.indexOf('data-action="open-brief-review"') === -1);
+  assert.ok(text.indexOf('精简知识复习') === -1);
+  assert.ok(text.indexOf('主观问答训练记录') === -1);
   assert.ok(text.indexOf('data-action="open-qa-records"') >= 0);
   assert.ok(text.indexOf('data-action="open-pending-relations"') >= 0);
   assert.ok(text.indexOf('data-action="start-practice"') >= 0 || text.indexOf('data-tab="practice"') >= 0);
+  assert.ok(text.indexOf('豆包主观问答训练') >= 0);
+  assert.ok(text.indexOf('data-action="copy-doubao-deep"') >= 0);
+  assert.ok(text.indexOf('手动复制') >= 0);
+  assert.ok(text.indexOf('复制训练内容 → 打开手机豆包 App → 粘贴发送 → 开始训练') >= 0);
 });
 
 test('每日选择题模块可进入并返回原复习 tab', function () {
@@ -275,7 +281,7 @@ test('四个一级导航均可切换并显示正确激活态', function () {
   });
 });
 
-test('复习中心五个内部 tab 与原全部入口可达，二级返回保持当前 tab', function () {
+test('复习中心五个内部 tab 与核心入口可达，二级返回保持当前 tab', function () {
   resetHome();
   click('go-tab', { tab: 'review' });
   ['practice', 'today', 'wrong', 'overdue', 'mastered'].forEach(function (tab) {
@@ -290,9 +296,15 @@ test('复习中心五个内部 tab 与原全部入口可达，二级返回保持
   assert.ok(html().indexOf('id="view-review"') >= 0);
   assert.strictEqual(activeReviewTab(), 'practice');
 
-  click('open-brief-review');
-  assert.ok(html().indexOf('精简知识复习') >= 0);
-  click('back');
+  click('copy-doubao-deep');
+  assert.ok(html().indexOf('选择知识') >= 0);
+  assert.ok(html().indexOf('review-doubao-sheet') >= 0);
+  click('close-review-doubao-picker');
+  assert.ok(html().indexOf('review-doubao-sheet') === -1);
+  assert.strictEqual(activeReviewTab(), 'practice');
+  click('copy-doubao-deep');
+  click('copy-review-doubao-deep', { id: 'n1' });
+  assert.ok(html().indexOf('review-doubao-sheet') === -1);
   assert.strictEqual(activeReviewTab(), 'practice');
 
   click('open-pending-relations');

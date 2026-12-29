@@ -18,7 +18,7 @@
       logMinutes: 30,
       logDate: DB.todayKey()
     },
-    review: { tab: 'today', domainId: '', wrongStatus: 'unresolved', openWrongId: '', settingsOpen: false },
+    review: { tab: 'today', domainId: '', wrongStatus: 'unresolved', openWrongId: '', settingsOpen: false, doubaoPickerOpen: false },
     briefReview: { tab: 'review', index: 0 },
     qa: { filterNoteId: '', formOpen: false, editingId: '', formNoteId: '' },
     relation: { editorOpen: false, editingOtherId: '' },
@@ -857,6 +857,7 @@
       state.review.domainId = '';
       state.review.wrongStatus = 'unresolved';
       state.review.openWrongId = '';
+      state.review.doubaoPickerOpen = false;
     }
     state.stack = [];
     state.route = route;
@@ -1407,6 +1408,38 @@
       '</div>';
   }
 
+  function doubaoCardHTML() {
+    return '<div class="doubao-card card">' +
+      '<div class="doubao-card__head"><div><div class="doubao-card__title">豆包主观问答训练</div>' +
+      '<div class="doubao-card__desc">复制训练内容后粘贴到豆包 App 开始训练</div></div>' +
+      '<div class="doubao-card__badge">手动复制</div></div>' +
+      '<div class="doubao-card__actions">' +
+      '<button class="primary-btn doubao-card__btn" data-action="copy-doubao-deep">复制深度训练</button>' +
+      '</div>' +
+      '<div class="doubao-card__hint">复制训练内容 → 打开手机豆包 App → 粘贴发送 → 开始训练</div>' +
+      '</div>';
+  }
+
+  function renderReviewDoubaoPicker() {
+    const notes = allNotes().slice().sort(function (a, b) {
+      return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
+    });
+    const listHtml = notes.length ? notes.map(function (note) {
+      const domain = getDomain(note.categoryId);
+      return '<button class="review-doubao-item" data-action="copy-review-doubao-deep" data-id="' + esc(note.id) + '">' +
+        '<span class="review-doubao-item__title">' + esc(note.title || '未命名知识') + '</span>' +
+        '<span class="review-doubao-item__meta">' + esc(domain.name || '未分类') + '</span>' +
+        '</button>';
+    }).join('') : '<div class="review-doubao-empty">知识库中还没有可用于训练的知识。</div>';
+    return '<div class="sheet-mask" data-mask="review-doubao"><div class="sheet review-doubao-sheet">' +
+      '<div class="sheet-handle"></div>' +
+      '<div class="sheet-head"><div><div class="sheet-title">选择知识</div>' +
+      '<div class="sheet-subtitle">选择一条知识，复制完整版深度训练内容</div></div>' +
+      '<div class="sheet-close" data-action="close-review-doubao-picker">×</div></div>' +
+      '<div class="review-doubao-list">' + listHtml + '</div>' +
+      '<div class="safe-spacer"></div></div></div>';
+  }
+
   function renderReview() {
     const task = ensureDailyTask();
     const daily = dailyView(task);
@@ -1417,8 +1450,6 @@
     const wrongCount = wrongView.counts.unresolved;
     const overdueCount = overdueNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
     const masteredCount = masteredNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
-    const briefCount = briefReviewNotes().length;
-    const qaCount = listQaRecords().length;
     const pendingRelationCount = pendingRelationRows().length;
     const tab = state.review.tab;
     const counts = { practice: poolAll.length, today: daily.total, wrong: wrongCount, overdue: overdueCount, mastered: masteredCount };
@@ -1502,6 +1533,7 @@
       '<div class="sheet-actions"><button class="primary-btn" data-action="close-settings">完成</button></div>' +
       '<div class="safe-spacer"></div></div></div>'
     ) : '';
+    const doubaoPickerSheet = state.review.doubaoPickerOpen ? renderReviewDoubaoPicker() : '';
 
     return '<div class="pkm-page" id="view-review">' +
       pageHeader('复习中心') +
@@ -1521,16 +1553,7 @@
       '<div class="quiz-hero__foot"><span>正确率 ' + daily.accuracy + '%</span><span>错题本 ' + wrongCount + ' 题</span>' + (daily.status === 'completed' ? '<span>今日已完成</span>' : '') + '</div>' +
       '</div>' +
       dailyQuizCardHTML(dailyQuizRecord) +
-      '<div class="brief-entry card" data-action="open-brief-review">' +
-      '<div class="brief-entry__icon">✂️</div>' +
-      '<div class="brief-entry__body"><div class="brief-entry__title">精简知识复习</div>' +
-      '<div class="brief-entry__desc">只看已填写精简知识的知识' + (briefCount ? '（' + briefCount + ' 条）' : '') + '；独立记录，不影响正式复习</div></div>' +
-      '<div class="chevron-right"></div></div>' +
-      '<div class="brief-entry card" data-action="open-qa-records">' +
-      '<div class="brief-entry__icon">🎙️</div>' +
-      '<div class="brief-entry__body"><div class="brief-entry__title">主观问答训练记录</div>' +
-      '<div class="brief-entry__desc">记录豆包训练结果' + (qaCount ? '（' + qaCount + ' 条）' : '') + '；独立于正式复习</div></div>' +
-      '<div class="chevron-right"></div></div>' +
+      doubaoCardHTML() +
       '<div class="brief-entry card" data-action="open-pending-relations">' +
       '<div class="brief-entry__icon">🔗</div>' +
       '<div class="brief-entry__body"><div class="brief-entry__title">待确认知识关联</div>' +
@@ -1540,7 +1563,7 @@
       '<div class="tab-scroll"><div class="tab-list">' + tabHtml + '</div></div>' +
       content +
       '</div>' +
-      settingsSheet +
+      settingsSheet + doubaoPickerSheet +
       '</div>';
   }
 
@@ -3069,15 +3092,7 @@
       '<div class="detail-mode-switch">' +
       '<div class="detail-mode-switch__item is-active">完整知识</div>' +
       '</div>' +
-      '<div class="doubao-card card">' +
-      '<div class="doubao-card__head"><div><div class="doubao-card__title">豆包主观问答训练</div>' +
-      '<div class="doubao-card__desc">复制训练内容后粘贴到豆包 App 开始训练</div></div>' +
-      '<div class="doubao-card__badge">手动复制</div></div>' +
-      '<div class="doubao-card__actions">' +
-      '<button class="primary-btn doubao-card__btn" data-action="copy-doubao-deep">复制深度训练</button>' +
-      '</div>' +
-      '<div class="doubao-card__hint">复制训练内容 → 打开手机豆包 App → 粘贴发送 → 开始训练</div>' +
-      '</div>' +
+      doubaoCardHTML() +
       relationSectionHTML(note) +
       (viewMode === 'full'
         ? sourceHtml +
@@ -3276,10 +3291,18 @@
     }
   }
 
-  function copyDoubao(mode) {
+  function copyDoubao(mode, noteOverride) {
     const id = state.params && state.params.id;
-    const note = id ? getNote(id) : null;
-    if (!note) { toast('知识不存在'); return; }
+    const note = noteOverride || (id ? getNote(id) : null);
+    if (!note) {
+      if (state.route === 'review') {
+        state.review.doubaoPickerOpen = true;
+        render({ keepScroll: true });
+        return;
+      }
+      toast('知识不存在');
+      return;
+    }
     if (mode === 'quick' && !hasBriefContent(note.brief)) {
       toast('还没有精简知识，请先创建');
       return;
@@ -3670,6 +3693,22 @@
       case 'copy-doubao-deep':
         copyDoubao('deep');
         return;
+      case 'copy-review-doubao-deep': {
+        const noteId = el.dataset.id || '';
+        const note = noteId ? getNote(noteId) : null;
+        state.review.doubaoPickerOpen = false;
+        render({ keepScroll: true });
+        if (!note) {
+          toast('知识不存在');
+          return;
+        }
+        copyDoubao('deep', note);
+        return;
+      }
+      case 'close-review-doubao-picker':
+        state.review.doubaoPickerOpen = false;
+        render({ keepScroll: true });
+        return;
       case 'open-relation-editor': {
         const noteId = state.params && state.params.id;
         if (!noteId) return;
@@ -3835,6 +3874,7 @@
     else if (mask === 'review') { state.detail.reviewOpen = false; state.detail.customOpen = false; }
     else if (mask === 'more') state.detail.moreOpen = false;
     else if (mask === 'brief') state.detail.briefEditorOpen = false;
+    else if (mask === 'review-doubao') state.review.doubaoPickerOpen = false;
     else if (mask === 'relation') { state.relation.editorOpen = false; state.relation.editingOtherId = ''; }
     else if (mask === 'qa') { state.qa.formOpen = false; state.qa.editingId = ''; }
     render({ keepScroll: true });
