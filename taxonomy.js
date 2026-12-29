@@ -40,6 +40,8 @@ const REVIEW_STATUS = {
 
 const DEFAULT_DAILY_COUNT = 20;
 const DAILY_COUNT_OPTIONS = [5, 10, 15, 20, 30, 50, 80, 100];
+// 独立每日选择题上限；正式每日任务仍使用 DEFAULT_DAILY_COUNT。
+const DAILY_QUIZ_LIMIT = 10;
 
 const SORTS = [
   { value: 'newest', label: '最新添加' },

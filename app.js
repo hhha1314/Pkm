@@ -528,7 +528,7 @@
       if (dailyQuizQuestionSeen(q, attempted)) seen.push(q);
       else unseen.push(q);
     });
-    const selected = shuffle(unseen).concat(shuffle(seen)).slice(0, 10);
+    const selected = shuffle(unseen).concat(shuffle(seen)).slice(0, DAILY_QUIZ_LIMIT);
     const questions = selected.map(function (q) { return JSON.parse(JSON.stringify(q)); });
     const now = new Date().toISOString();
     return syncDailyQuizStats({
@@ -578,6 +578,29 @@
     };
   }
 
+  function createDailyQuizState(record) {
+    const questions = Array.isArray(record.questions) ? record.questions : [];
+    const answers = record.answers || {};
+    let index = questions.findIndex(function (q) { return !answers[q.id]; });
+    if (index < 0) index = 0;
+    return {
+      date: record.date,
+      index: index,
+      phase: questions.length && !answers[questions[index].id] ? 'answering' : 'completed',
+      selectedKey: '',
+      selectedText: '',
+      result: null
+    };
+  }
+
+  function syncDailyQuizState(record) {
+    const current = state.dailyQuiz;
+    if (!current) return { state: null, reset: false };
+    if (current.date === record.date) return { state: current, reset: false };
+    state.dailyQuiz = createDailyQuizState(record);
+    return { state: state.dailyQuiz, reset: true };
+  }
+
   function dailyQuizCardHTML(record) {
     const view = dailyQuizView(record);
     let statusText = '未开始';
@@ -594,9 +617,9 @@
     }
     const desc = view.total === 0
       ? '当前题库还不足，先记录知识后再来。'
-      : (view.total < 10
-        ? '题库不足 10 道，今日已抽取全部可用 ' + view.total + ' 道。'
-        : '每天从随时练题库随机抽取 10 道选择题。');
+      : (view.total < DAILY_QUIZ_LIMIT
+        ? '题库不足 ' + DAILY_QUIZ_LIMIT + ' 道，今日已抽取全部可用 ' + view.total + ' 道。'
+        : '每天从随时练题库随机抽取 ' + DAILY_QUIZ_LIMIT + ' 道选择题。');
     return '<div class="daily-quiz-card card">' +
       '<div class="daily-quiz-card__head"><div><div class="daily-quiz-card__title">今日选择题练习</div>' +
       '<div class="daily-quiz-card__desc">' + esc(desc) + '</div></div>' +
@@ -615,28 +638,24 @@
     const record = ensureDailyQuiz();
     const questions = Array.isArray(record.questions) ? record.questions : [];
     if (!questions.length) { toast('题库不足，暂无可练习题目'); return; }
-    const answers = record.answers || {};
-    let index = questions.findIndex(function (q) { return !answers[q.id]; });
-    if (index < 0) index = 0;
-    state.dailyQuiz = {
-      index: index,
-      phase: index >= 0 && !answers[questions[index].id] ? 'answering' : 'completed',
-      selectedKey: '',
-      selectedText: '',
-      result: null
-    };
+    state.dailyQuiz = createDailyQuizState(record);
     goSub('daily-quiz', {});
   }
 
   function currentDailyQuestion() {
-    const a = state.dailyQuiz;
     const record = ensureDailyQuiz();
+    const synced = syncDailyQuizState(record);
+    const a = synced.state;
     if (!a || !record.questions || !record.questions[a.index]) return null;
     return record.questions[a.index];
   }
 
   function chooseDailyOption(key, text) {
-    const a = state.dailyQuiz;
+    if (!state.dailyQuiz) return;
+    const record = ensureDailyQuiz();
+    const synced = syncDailyQuizState(record);
+    if (synced.reset) { render(); return; }
+    const a = synced.state;
     if (!a || a.phase !== 'answering') return;
     a.selectedKey = key || '';
     a.selectedText = text || '';
@@ -665,9 +684,12 @@
   }
 
   function submitDailyAnswer() {
-    const a = state.dailyQuiz;
-    if (!a || a.phase !== 'answering') return;
+    if (!state.dailyQuiz) return;
     const record = ensureDailyQuiz();
+    const synced = syncDailyQuizState(record);
+    if (synced.reset) { render(); return; }
+    const a = synced.state;
+    if (!a || a.phase !== 'answering') return;
     const questions = Array.isArray(record.questions) ? record.questions : [];
     const question = questions[a.index];
     if (!question) return;
@@ -702,9 +724,12 @@
   }
 
   function dailyQuizNext() {
-    const a = state.dailyQuiz;
-    if (!a || a.phase !== 'result') return;
+    if (!state.dailyQuiz) return;
     const record = ensureDailyQuiz();
+    const synced = syncDailyQuizState(record);
+    if (synced.reset) { render(); return; }
+    const a = synced.state;
+    if (!a || a.phase !== 'result') return;
     const questions = Array.isArray(record.questions) ? record.questions : [];
     const answers = record.answers || {};
     let index = questions.findIndex(function (q, i) { return i > a.index && !answers[q.id]; });
@@ -1489,7 +1514,7 @@
       '<div class="page-content answer-page">' +
       '<div class="answer-complete card"><div class="answer-complete__badge">✓</div>' +
       '<div class="answer-complete__title">今日选择题练习已完成</div>' +
-      '<div class="answer-complete__desc">' + (view.total >= 10 ? '今天完成了 ' + view.total + ' 道选择题' : '题库不足 10 道，今天完成了全部 ' + view.total + ' 道') + '</div>' +
+      '<div class="answer-complete__desc">' + (view.total >= DAILY_QUIZ_LIMIT ? '今天完成了 ' + view.total + ' 道选择题' : '题库不足 ' + DAILY_QUIZ_LIMIT + ' 道，今天完成了全部 ' + view.total + ' 道') + '</div>' +
       '<div class="answer-complete__stats daily-quiz-summary-stats">' +
       '<div><div class="answer-complete__num">' + view.total + '</div><div class="answer-complete__label">总题数</div></div>' +
       '<div><div class="answer-complete__num">' + view.correct + '</div><div class="answer-complete__label">正确题数</div></div>' +
@@ -1502,6 +1527,7 @@
 
   function renderDailyQuiz() {
     const record = ensureDailyQuiz();
+    const synced = syncDailyQuizState(record);
     const questions = Array.isArray(record.questions) ? record.questions : [];
     const view = dailyQuizView(record);
     if (!questions.length) {
@@ -1511,7 +1537,7 @@
         emptyStateHTML({ title: '题库不足，暂无可练习题目', desc: '先记录知识，系统会从随时练题库中抽取选择题。', actionText: '返回复习中心', action: 'back', icon: 'review' }) +
         '</div></div>';
     }
-    const a = state.dailyQuiz;
+    const a = synced.state;
     if (!a) {
       return '<div class="pkm-page daily-quiz-page" id="view-answer">' +
         pageHeader('今日选择题练习', { back: true }) +
