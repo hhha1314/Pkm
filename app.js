@@ -18,12 +18,13 @@
       logMinutes: 30,
       logDate: DB.todayKey()
     },
-    review: { tab: 'today', domainId: '', settingsOpen: false },
+    review: { tab: 'today', domainId: '', wrongStatus: 'unresolved', openWrongId: '', settingsOpen: false },
     briefReview: { tab: 'review', index: 0 },
     qa: { filterNoteId: '', formOpen: false, editingId: '', formNoteId: '' },
     relation: { editorOpen: false, editingOtherId: '' },
     dailyQuiz: null,
     answer: null,
+    retry: { view: '', sessionId: '', resultSessionId: '' },
     edit: null,
     detail: { reviewOpen: false, customOpen: false, customDate: '', moreOpen: false, viewMode: 'full', briefEditorOpen: false },
     backup: { helpOpen: false },
@@ -417,10 +418,32 @@
     return map;
   }
   function latestWrongRecords() {
-    const map = latestRecordMap();
-    return Object.keys(map).map(function (k) { return map[k]; })
-      .filter(function (r) { return r.correct === false && noteById(r.noteId); })
-      .sort(function (a, b) { return String(b.createdAt || '').localeCompare(String(a.createdAt || '')); });
+    return WrongBook.unresolvedEntries().filter(function (entry) {
+      if (!entry.noteId || !noteById(entry.noteId)) return false;
+      if (!entry.question) return false;
+      return entry.pendingReasons.indexOf('noteId-remap-pending') < 0 &&
+        entry.pendingReasons.indexOf('noteId-conflict') < 0;
+    }).map(function (entry) {
+      const last = entry.lastWrong || {};
+      return {
+        id: last.eventId || entry.questionId,
+        createdAt: entry.lastWrongAt || '',
+        noteId: entry.noteId,
+        field: entry.field,
+        questionId: entry.questionId,
+        correct: false,
+        selectedKey: last.selectedKey || '',
+        selectedText: last.selectedText || '',
+        answerKey: last.answerKey || '',
+        answerText: last.answerText || (entry.question && entry.question.answerText) || '',
+        explanation: last.explanation || (entry.question && entry.question.explanation) || '',
+        wrongCount: entry.wrongCount,
+        historyQuestion: entry.question,
+        pendingVerification: entry.pendingVerification === true,
+        pendingReasons: entry.pendingReasons.slice(),
+        statusCertain: entry.statusCertain !== false
+      };
+    });
   }
   function wrongBookCount() { return latestWrongRecords().length; }
 
@@ -662,7 +685,7 @@
     render();
   }
 
-  function recordDailyWrong(question, graded) {
+  function recordDailyWrong(question, graded, eventId) {
     const latest = latestRecordMap();
     const previous = latest[question.id] || latest[question.noteId + ':' + question.field];
     if (previous && previous.correct === false) return;
@@ -679,7 +702,9 @@
       answerKey: question.answerKey,
       answerText: question.answerText,
       explanation: question.explanation || '',
-      wrongCount: previousWrong + 1
+      wrongCount: previousWrong + 1,
+      eventId: eventId || DB.uid('ev'),
+      source: WrongBook.SOURCES.DAILY_QUIZ
     });
   }
 
@@ -702,6 +727,7 @@
     if (!a.selectedKey && !a.selectedText) { toast('请选择一个答案'); return; }
     const graded = Questions.gradeQuestion(question, a.selectedKey, a.selectedText);
     if (!graded) { toast('答案无效，请重新选择'); return; }
+    const eventId = DB.uid('ev');
     const answer = {
       questionId: question.id,
       selectedKey: graded.selectedKey,
@@ -710,12 +736,14 @@
       answerKey: question.answerKey,
       answerText: question.answerText,
       explanation: question.explanation || '',
+      eventId: eventId,
+      source: WrongBook.SOURCES.DAILY_QUIZ,
       answeredAt: new Date().toISOString()
     };
     record.answers[question.id] = answer;
     syncDailyQuizStats(record);
     saveDailyQuizRecord(record);
-    if (!graded.correct) recordDailyWrong(question, graded);
+    if (!graded.correct) recordDailyWrong(question, graded, eventId);
     a.result = answer;
     a.phase = 'result';
     a.selectedKey = graded.selectedKey;
@@ -827,6 +855,8 @@
     if (route === 'review') {
       state.review.tab = 'today';
       state.review.domainId = '';
+      state.review.wrongStatus = 'unresolved';
+      state.review.openWrongId = '';
     }
     state.stack = [];
     state.route = route;
@@ -871,6 +901,7 @@
     else if (state.route === 'daily-quiz') html = renderDailyQuiz();
     else if (state.route === 'pending-relations') html = renderPendingRelations();
     else if (state.route === 'answer') html = renderAnswer();
+    else if (state.route === 'wrong-retry') html = renderWrongRetry();
     else if (state.route === 'note-edit') html = renderNoteEdit();
     else if (state.route === 'note-detail') html = renderNoteDetail();
     else if (state.route === 'backup') html = renderBackup();
@@ -1330,14 +1361,16 @@
         list.push(item);
       });
     } else if (tab === 'wrong') {
-      const latest = latestRecordMap();
       latestWrongRecords().forEach(function (rec) {
         const note = noteById(rec.noteId);
         if (!note) return;
         if (domainId && note.categoryId !== domainId) return;
-        const q = questionForNote(note, rec.field);
+        const q = rec.historyQuestion;
         if (!q) return;
         const item = annotateQuestion(q, true, false, rec.selectedKey, rec.selectedText, rec.answerKey || q.answerKey, rec.answerText || rec.correctText || q.answerText, rec.explanation || q.explanation, rec.wrongCount || 1);
+        item.pendingVerification = rec.pendingVerification;
+        item.pendingReasons = rec.pendingReasons;
+        item.statusCertain = rec.statusCertain;
         list.push(item);
       });
     } else if (tab === 'overdue') {
@@ -1380,7 +1413,8 @@
     const dailyQuizRecord = ensureDailyQuiz();
     const dailyCount = Number(getSettings().dailyCount) || DEFAULT_DAILY_COUNT;
     const poolAll = reviewPracticePool(state.review.domainId);
-    const wrongCount = wrongBookCount();
+    const wrongView = buildWrongBookView();
+    const wrongCount = wrongView.counts.unresolved;
     const overdueCount = overdueNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
     const masteredCount = masteredNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
     const briefCount = briefReviewNotes().length;
@@ -1396,7 +1430,7 @@
       { value: 'mastered', label: '已掌握' }
     ];
     const dailyPercent = daily.total ? Math.round(daily.completedCount * 100 / daily.total) : 0;
-    const items = (tab !== 'practice') ? buildReviewItems(tab, task, daily) : [];
+    const items = (tab !== 'practice' && tab !== 'wrong') ? buildReviewItems(tab, task, daily) : [];
 
     const domainChips = [{ id: '', name: '全部' }].concat(DOMAINS).map(function (d) {
       const active = state.review.domainId === d.id;
@@ -1418,6 +1452,8 @@
       } else {
         content = emptyStateHTML({ title: '知识库还没有可练习的知识', desc: '先去知识库记录或导入更多知识，随时练会随机抽取选择题。', actionText: '去知识库', action: 'go-library-tab', icon: 'review' });
       }
+    } else if (tab === 'wrong') {
+      content = renderWrongBookSection(wrongView);
     } else if (items.length) {
       content = items.map(function (item, index) {
         const optionsHtml = (item.options || []).map(function (option) {
@@ -1452,6 +1488,7 @@
       }
       content = emptyStateHTML({ title: copy.title, desc: copy.desc, actionText: '去知识库', action: 'go-library-tab', icon: 'review' });
     }
+    if (tab === 'wrong') content = wrongRetryPanelHTML() + content;
 
     const settingsSheet = state.review.settingsOpen ? (
       '<div class="sheet-mask" data-mask="settings">' +
@@ -1866,6 +1903,10 @@
     goSub('answer', {});
   }
   function openReviewItem(tab, index) {
+    if (tab === 'wrong') {
+      startOrResumeWrongRetry(index);
+      return;
+    }
     const task = ensureDailyTask();
     const daily = dailyView(task);
     const items = buildReviewItems(tab, task, daily);
@@ -2019,7 +2060,8 @@
       noteId: note.id, field: q.field, questionId: q.id,
       correct: correct, selectedKey: graded.selectedKey, selectedText: graded.selectedText,
       answerKey: q.answerKey, answerText: q.answerText, explanation: q.explanation || '',
-      rating: nextStatus, nextReviewDate: nextDate, wrongCount: wrongCount
+      rating: nextStatus, nextReviewDate: nextDate, wrongCount: wrongCount,
+      eventId: DB.uid('ev'), source: WrongBook.sourceForMode(a.mode)
     });
     a.session.answered += 1;
     if (correct) a.session.correct += 1; else a.session.wrong += 1;
@@ -2063,6 +2105,718 @@
       a.phase = 'completed';
       render();
     }
+  }
+
+  // ---------------- 错题本 4C 状态筛选与详情 ----------------
+  function wrongBookStatusValue() {
+    return state.review.wrongStatus === 'resolved' ? 'resolved' : 'unresolved';
+  }
+
+  function wrongBookRelationUncertain(entry) {
+    return entry.pendingReasons.indexOf('noteId-remap-pending') >= 0 ||
+      entry.pendingReasons.indexOf('noteId-conflict') >= 0;
+  }
+
+  function buildWrongBookView() {
+    const entries = WrongBook.listEntries();
+    const built = WrongBook.build();
+    const unidentified = built.unidentified || [];
+    const domainId = state.review.domainId;
+    const selectedStatus = wrongBookStatusValue();
+    const counts = { unresolved: 0, resolved: 0 };
+    const totalCounts = { unresolved: 0, resolved: 0 };
+    const cards = [];
+    const anomalies = [];
+    let outsideAnomalies = 0;
+
+    entries.forEach(function (entry) {
+      const status = entry.status === WrongBook.STATUS.RESOLVED ? 'resolved' : 'unresolved';
+      totalCounts[status] += 1;
+      const note = entry.noteId ? noteById(entry.noteId) : null;
+      const relationUncertain = wrongBookRelationUncertain(entry);
+      const inDomain = !domainId || (note && !relationUncertain && note.categoryId === domainId);
+      if (!inDomain) {
+        if (domainId && status === selectedStatus && (!note || relationUncertain)) outsideAnomalies += 1;
+        return;
+      }
+      counts[status] += 1;
+      if (status !== selectedStatus) return;
+      const usable = Boolean(note) && Boolean(entry.question) && !relationUncertain;
+      if (usable) cards.push({ entry: entry, note: note });
+      else anomalies.push({ entry: entry, note: note, relationUncertain: relationUncertain });
+    });
+
+    return {
+      entries: entries,
+      unidentified: unidentified,
+      domainId: domainId,
+      selectedStatus: selectedStatus,
+      counts: counts,
+      totalCounts: totalCounts,
+      selectedCount: counts[selectedStatus],
+      cards: cards,
+      anomalies: anomalies,
+      outsideAnomalies: outsideAnomalies
+    };
+  }
+
+  function wrongBookStatusText(status) {
+    return status === WrongBook.STATUS.RESOLVED ? '已解决' : '待解决';
+  }
+
+  function wrongBookStatusClass(status) {
+    return status === WrongBook.STATUS.RESOLVED ? 'is-resolved' : 'is-unresolved';
+  }
+
+  function wrongBookSourceLabel(source) {
+    const labels = {};
+    labels[WrongBook.SOURCES.PRACTICE] = '正式复习·随时练';
+    labels[WrongBook.SOURCES.TODAY] = '正式复习·今日待复习';
+    labels[WrongBook.SOURCES.WRONG] = '正式复习·错题本';
+    labels[WrongBook.SOURCES.OVERDUE] = '正式复习·逾期';
+    labels[WrongBook.SOURCES.MASTERED] = '正式复习·已掌握';
+    labels[WrongBook.SOURCES.DAILY_QUIZ] = '每日选择题';
+    labels[WrongBook.SOURCES.WRONG_RETRY] = '错题重练';
+    labels[WrongBook.SOURCES.UNKNOWN] = '未知来源';
+    return labels[source] || '未知来源';
+  }
+
+  function wrongBookQuestionSourceLabel(source) {
+    if (source === 'current') return '当前题目（题目 ID 一致）';
+    if (source === 'record') return '历史复习记录题目快照';
+    if (source === 'daily_quiz') return '每日选择题题目快照';
+    if (source === WrongBook.SOURCES.WRONG_RETRY) return '错题重练题目快照';
+    return source ? '其他来源（' + source + '）' : '暂无题目快照来源';
+  }
+
+  function wrongBookPendingReasonLabel(reason) {
+    const labels = {
+      'answer-time-missing': '历史答题缺少可确认的答题时间',
+      'answer-time-date-only': '历史答题只有日期，无法确定精确先后',
+      'answer-time-tied': '历史答题时间相同且结果冲突',
+      'legacy-record-daily-answer-conflict': '历史正式记录与每日选择题记录存在冲突',
+      'event-conflict': '同一个答题事件存在冲突信息',
+      'noteId-conflict': '历史题目关联了多个知识',
+      'field-conflict': '历史题目关联了多个知识字段',
+      'noteId-remap-pending': '知识 ID 映射待核验',
+      'legacy-record-daily-overlap': '历史正式记录与每日选择题记录存在重叠',
+      'questionId-noteId-mismatch': '题目 ID 与知识 ID 的关联不一致',
+      'answer-state-uncertain': '历史答题状态尚不能确定'
+    };
+    return labels[reason] || reason;
+  }
+
+  function wrongBookTimeText(value) {
+    if (!value) return '暂无可靠时间';
+    return formatDateTime(value) || value;
+  }
+
+  function wrongBookAnswerValue(event) {
+    if (!event) return '';
+    const key = event.selectedKey || '';
+    const value = event.selectedText || '';
+    if (!key && !value) return '';
+    if (key && value) return '选项 ' + key + '：' + value;
+    if (value) return value;
+    return '选项 ' + key + '（选项文本未记录）';
+  }
+
+  function wrongBookDetailRow(field, label, value) {
+    return '<div class="wrong-detail__row" data-wrong-detail-field="' + esc(field) + '">' +
+      '<span class="wrong-detail__label">' + esc(label) + '</span>' +
+      '<span class="wrong-detail__value">' + esc(value) + '</span></div>';
+  }
+
+  function wrongBookDetailHTML(entry) {
+    const q = entry.question;
+    const lastWrong = entry.lastWrong;
+    const lastCorrect = entry.lastCorrect;
+    const wrongAnswer = wrongBookAnswerValue(lastWrong);
+    const correctAnswer = wrongBookAnswerValue(lastCorrect);
+    const answerText = q.answerText || (lastWrong && lastWrong.answerText) || '';
+    const sourceText = entry.sources.length
+      ? entry.sources.map(wrongBookSourceLabel).join('、')
+      : '暂无来源记录';
+    const optionsHtml = (q.options || []).map(function (option) {
+      let cls = 'quiz-option-preview';
+      if (answerText && option.text === answerText) cls += ' is-correct';
+      if (lastWrong && lastWrong.selectedText && option.text === lastWrong.selectedText) cls += ' is-wrong';
+      return '<div class="' + cls + '"><span class="quiz-option-preview__key">' + esc(option.key) + '</span>' +
+        '<span class="quiz-option-preview__text">' + esc(option.text) + '</span></div>';
+    }).join('');
+    const reasons = entry.pendingReasons.map(wrongBookPendingReasonLabel);
+    let warningHtml = '';
+    if (entry.statusCertain === false) {
+      warningHtml += '<div class="wrong-detail__warning is-uncertain" data-wrong-warning="uncertain">' +
+        '状态尚不能确定：历史时间证据不足，按 4A 保守规则继续按待解决处理。</div>';
+    } else {
+      warningHtml += '<div class="wrong-detail__note" data-wrong-certainty="certain">' +
+        '状态确定性：当前历史证据可以确定状态。</div>';
+    }
+    if (entry.pendingVerification) {
+      warningHtml += '<div class="wrong-detail__warning is-pending" data-wrong-warning="pending">' +
+        '存在历史数据待核验事项（不代表存储损坏）。</div>';
+      if (reasons.length) {
+        warningHtml += '<ul class="wrong-detail__reasons" data-wrong-pending-reasons>' +
+          reasons.map(function (reason) { return '<li>' + esc(reason) + '</li>'; }).join('') + '</ul>';
+      }
+    } else {
+      warningHtml += '<div class="wrong-detail__note" data-wrong-pending="none">暂无历史数据待核验事项。</div>';
+    }
+
+    return '<div class="wrong-detail">' +
+      '<div class="wrong-detail__section">' +
+      '<div class="wrong-detail__stem">' + esc(q.stem || '') + '</div>' +
+      '<div class="wrong-detail__options">' + optionsHtml + '</div>' +
+      (answerText ? '<div class="wrong-detail__answer"><span>正确答案</span><strong>' + esc(answerText) + '</strong></div>' : '') +
+      (q.explanation ? '<div class="wrong-detail__explain">' + esc(q.explanation) + '</div>' : '') +
+      '</div>' +
+      '<div class="wrong-detail__rows">' +
+      wrongBookDetailRow('last-wrong-answer', '最近一次错误答案', wrongAnswer || '暂无可确认的最近错误答案') +
+      wrongBookDetailRow('last-correct-answer', '最近一次正确答案', correctAnswer || '暂无可确认的最近正确答案') +
+      wrongBookDetailRow('wrong-count', '累计错误次数', String(entry.wrongCount || 0) + ' 次') +
+      wrongBookDetailRow('sources', '答题来源', sourceText) +
+      wrongBookDetailRow('last-wrong-time', '最近错误时间', wrongBookTimeText(entry.lastWrongAt)) +
+      wrongBookDetailRow('last-correct-time', '最近正确时间', wrongBookTimeText(entry.lastCorrectAt)) +
+      wrongBookDetailRow('current-status', '当前状态', wrongBookStatusText(entry.status)) +
+      wrongBookDetailRow('question-source', '题目快照来源', wrongBookQuestionSourceLabel(entry.questionSource)) +
+      '</div>' +
+      '<div class="wrong-detail__messages" data-wrong-detail-field="certainty">' + warningHtml + '</div>' +
+      '</div>';
+  }
+
+  function wrongBookCardHTML(entry, note, index) {
+    const open = state.review.openWrongId === entry.questionId;
+    const q = entry.question;
+    const domainName = note ? getDomain(note.categoryId).name : '知识领域';
+    const fieldLabel = q.fieldLabel || entry.field || '知识选择题';
+    const detailId = 'wrong-detail-' + String(index);
+    return '<div class="wrong-card' + (open ? ' is-open' : '') + '" data-wrong-card="' + esc(entry.questionId) +
+      '" data-wrong-card-status="' + esc(entry.status) + '">' +
+      '<button type="button" class="wrong-card__summary" data-action="wrong-card-toggle" data-id="' + esc(entry.questionId) +
+      '" aria-expanded="' + (open ? 'true' : 'false') + '" aria-controls="' + detailId + '">' +
+      '<span class="wrong-card__top"><span class="wrong-card__status ' + wrongBookStatusClass(entry.status) + '">' +
+      esc(wrongBookStatusText(entry.status)) + '</span>' +
+      ((entry.pendingVerification || entry.statusCertain === false)
+        ? '<span class="wrong-card__badge">待核验</span>' : '') +
+      '<span class="wrong-card__wrong">累计答错 ' + esc(entry.wrongCount) + ' 次</span></span>' +
+      '<span class="wrong-card__stem">' + esc(q.stem || '') + '</span>' +
+      '<span class="wrong-card__meta">' + esc(domainName + ' · ' + fieldLabel) + '</span>' +
+      '<span class="wrong-card__foot"><span>' + (open ? '收起详情' : '展开详情') + '</span><span aria-hidden="true">›</span></span>' +
+      '</button>' +
+      (open ? '<div class="wrong-card__detail" id="' + detailId + '" data-wrong-detail="' + esc(entry.questionId) + '">' +
+        wrongBookDetailHTML(entry) + '</div>' : '') +
+      '<div class="wrong-card__actions">' +
+      '<button type="button" class="wrong-retry-btn" data-action="wrong-retry-entry" data-id="' + esc(entry.questionId) + '">' +
+      (entry.status === WrongBook.STATUS.RESOLVED ? '再次重练' : '开始重练') + '</button>' +
+      '</div></div>';
+  }
+
+  function wrongBookAnomalyHTML(item) {
+    const entry = item.entry;
+    const note = item.note;
+    const reasons = [];
+    if (!note) reasons.push('知识关联缺失');
+    if (item.relationUncertain) reasons.push('知识关联待核验');
+    if (!entry.question) reasons.push('题目快照无法恢复');
+    if (!reasons.length) reasons.push('历史关联信息不足');
+    const identification = [];
+    identification.push('题目 ID：' + (entry.questionId || '无'));
+    identification.push('知识 ID：' + (entry.noteId || '无'));
+    if (note) identification.push('知识：' + (note.title || '未命名'));
+    if (entry.field) identification.push('字段：' + entry.field);
+    const pending = entry.pendingReasons.length
+      ? '<div class="wrong-anomaly__reasons">待核验原因：' + esc(entry.pendingReasons.map(wrongBookPendingReasonLabel).join('；')) + '</div>'
+      : '';
+    return '<div class="wrong-anomaly" data-wrong-anomaly="' + esc(entry.questionId) + '" data-wrong-card-status="' + esc(entry.status) + '">' +
+      '<div class="wrong-anomaly__title">历史异常 · ' + esc(reasons.join('；')) + '</div>' +
+      '<div class="wrong-anomaly__meta">' + esc(identification.join(' · ')) + '</div>' +
+      '<div class="wrong-anomaly__meta">状态：' + esc(wrongBookStatusText(entry.status)) +
+      ' · 累计答错 ' + esc(entry.wrongCount) + ' 次 · 最近可靠错误时间：' +
+      esc(wrongBookTimeText(entry.lastWrongAt)) + '</div>' +
+      pending +
+      '<div class="wrong-anomaly__hint">该记录保留在历史中，但不作为普通错题展开，也不提供重练按钮。</div>' +
+      '</div>';
+  }
+
+  function wrongBookUnidentifiedHTML(items) {
+    if (!items.length) return '';
+    const reasonLabels = {
+      'missing-questionId': '缺少题目 ID',
+      'invalid-correct': '答题结果无效'
+    };
+    const kindLabels = {
+      record: '正式复习历史记录',
+      daily: '每日选择题历史记录',
+      wrong_retry: '错题重练历史记录'
+    };
+    return '<section class="wrong-history" data-wrong-unidentified-section>' +
+      '<div class="wrong-history__title">无法识别的历史记录（' + items.length + '）</div>' +
+      '<div class="wrong-history__desc">这些记录缺少可用的题目 ID 或答题结果，未归入上方错题状态数量；原始历史没有被删除。</div>' +
+      items.map(function (item) {
+        const raw = item.raw || {};
+        const itemDate = item.date || raw.date || '';
+        const identifiers = [];
+        if (raw.id) identifiers.push('记录 ID：' + raw.id);
+        if (raw.eventId) identifiers.push('事件 ID：' + raw.eventId);
+        if (raw.noteId) identifiers.push('知识 ID：' + raw.noteId);
+        if (raw.questionId) identifiers.push('题目 ID：' + raw.questionId);
+        if (itemDate) identifiers.push('日期：' + itemDate);
+        if (raw.createdAt) identifiers.push('记录时间：' + raw.createdAt);
+        if (raw.field) identifiers.push('字段：' + raw.field);
+        if (raw.source) identifiers.push('来源：' + wrongBookSourceLabel(raw.source));
+        return '<div class="wrong-history__item" data-wrong-unidentified>' +
+          '<div class="wrong-history__item-title">' + esc(kindLabels[item.kind] || '历史记录') + ' · ' +
+          esc(reasonLabels[item.reason] || item.reason || '无法识别') + '</div>' +
+          '<div class="wrong-history__item-meta">' + esc(identifiers.join(' · ') || '没有可用于定位的记录信息') + '</div>' +
+          '</div>';
+      }).join('') +
+      '</section>';
+  }
+
+  function wrongBookEmptyHTML(view) {
+    let title;
+    let desc;
+    const hasAny = view.entries.length > 0 || view.unidentified.length > 0;
+    if (!hasAny) {
+      if (view.selectedStatus === 'resolved') {
+        return emptyStateHTML({
+          title: '还没有已解决错题',
+          desc: '答对并满足 4A 状态确定条件后，错题会出现在这里。',
+          icon: 'review'
+        });
+      }
+      title = '错题本还是空的';
+      desc = '答错的题会自动进入错题本，方便集中复习。';
+      return emptyStateHTML({ title: title, desc: desc, actionText: '去知识库', action: 'go-library-tab', icon: 'review' });
+    }
+    if (view.selectedStatus === 'resolved') {
+      if (view.counts.resolved === 0) {
+        if (view.totalCounts.resolved === 0) {
+          title = '还没有已解决错题';
+          desc = '答对并满足 4A 状态确定条件后，错题会出现在这里。';
+        } else {
+          title = '当前筛选下没有错题';
+          desc = '切换知识领域或状态筛选查看其他错题。';
+        }
+      } else {
+        title = '当前筛选下没有错题';
+        desc = '切换知识领域或状态筛选查看其他错题。';
+      }
+    } else if (view.counts.unresolved === 0) {
+      if (view.totalCounts.unresolved === 0 && view.totalCounts.resolved > 0) {
+        title = '待解决错题已全部解决';
+        desc = '可在“已解决”中查看历史错题并再次重练；答对不会删除历史。';
+      } else {
+        title = '当前筛选下没有错题';
+        desc = '切换知识领域或状态筛选查看其他错题。';
+      }
+    } else {
+      title = '当前筛选下没有错题';
+      desc = '切换知识领域或状态筛选查看其他错题。';
+    }
+    return emptyStateHTML({ title: title, desc: desc, icon: 'review' });
+  }
+
+  function wrongBookStatusFilterHTML(view) {
+    let html = '<div class="wrong-status-filter" role="group" aria-label="错题状态筛选" data-wrong-status-active="' + esc(view.selectedStatus) + '">';
+    ['unresolved', 'resolved'].forEach(function (status) {
+      const active = view.selectedStatus === status;
+      html += '<button type="button" class="wrong-status-btn' + (active ? ' is-active' : '') +
+        '" data-action="wrong-status" data-status="' + status + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+        esc(status === 'resolved' ? '已解决' : '待解决') +
+        ' <span class="wrong-status-btn__count" data-wrong-status-count="' + status + '">' +
+        esc(view.counts[status]) + '</span></button>';
+    });
+    return html + '</div>';
+  }
+
+  function renderWrongBookSection(view) {
+    let html = wrongBookStatusFilterHTML(view);
+    if (view.selectedCount === 0) {
+      html += wrongBookEmptyHTML(view);
+    } else {
+      html += '<div class="wrong-list-summary" data-wrong-list-summary>' +
+        (view.selectedStatus === 'resolved' ? '已解决' : '待解决') + ' ' + view.selectedCount + ' 条' +
+        (view.anomalies.length ? '，其中历史异常 ' + view.anomalies.length + ' 条' : '') +
+        '</div>';
+      html += view.cards.map(function (card, index) {
+        return wrongBookCardHTML(card.entry, card.note, index);
+      }).join('');
+      if (view.anomalies.length) {
+        html += '<section class="wrong-history" data-wrong-anomaly-section>' +
+          '<div class="wrong-history__title">历史异常（' + view.anomalies.length + '）</div>' +
+          '<div class="wrong-history__desc">这些记录状态已计入上方数量，但题目快照或知识关联无法安全恢复，不显示为普通错题。</div>' +
+          view.anomalies.map(wrongBookAnomalyHTML).join('') +
+          '</section>';
+      }
+    }
+    if (view.outsideAnomalies) {
+      html += '<div class="wrong-history__note" data-wrong-outside-anomalies>' +
+        '另有 ' + view.outsideAnomalies + ' 条历史异常记录无法归属当前知识领域，切换到“全部”领域后可查看。</div>';
+    }
+    html += wrongBookUnidentifiedHTML(view.unidentified);
+    return html;
+  }
+
+  function setWrongBookStatus(status) {
+    if (status !== 'unresolved' && status !== 'resolved') return;
+    state.review.wrongStatus = status;
+    state.review.openWrongId = '';
+    render({ keepScroll: true });
+  }
+
+  function toggleWrongBookCard(questionId) {
+    if (!questionId) return;
+    state.review.openWrongId = state.review.openWrongId === questionId ? '' : questionId;
+    render({ keepScroll: true });
+  }
+
+  // ---------------- 错题重练（独立于正式复习） ----------------
+  function wrongRetryError(error) {
+    toast(error && error.message ? error.message : '错题重练操作失败');
+  }
+
+  function wrongRetryEntries(status) {
+    const domainId = state.review.domainId;
+    return WrongBook.listEntries().filter(function (entry) {
+      if (status && entry.status !== status) return false;
+      const note = entry.noteId ? noteById(entry.noteId) : null;
+      if (!note || !entry.question) return false;
+      if (entry.pendingReasons.indexOf('noteId-remap-pending') >= 0) return false;
+      if (entry.pendingReasons.indexOf('noteId-conflict') >= 0) return false;
+      if (domainId && note.categoryId !== domainId) return false;
+      return true;
+    });
+  }
+
+  function startWrongRetryEntries(entries, startIndex) {
+    try {
+      const result = WrongRetry.startSession(entries, { startIndex: Number(startIndex) || 0 });
+      if (result.resumed) toast('已恢复进行中的错题重练');
+      else if (result.skipped) toast('已跳过 ' + result.skipped + ' 道缺少题目快照的错题');
+      return result.session;
+    } catch (error) {
+      wrongRetryError(error);
+      return null;
+    }
+  }
+
+  function showWrongRetrySession(sessionId, navigate) {
+    const session = WrongRetry.getSession(sessionId);
+    if (!session) {
+      toast('重练会话不存在');
+      return;
+    }
+    state.retry = { view: 'session', sessionId: session.id, resultSessionId: '' };
+    if (navigate) goSub('wrong-retry', {});
+    else render();
+  }
+
+  function startOrResumeWrongRetry(startIndex) {
+    const storeStatus = WrongRetry.getStoreStatus();
+    if (!storeStatus.ok) {
+      toast(storeStatus.error || '重练记录数据不可用');
+      return;
+    }
+    const active = WrongRetry.getActiveSession();
+    if (active) {
+      showWrongRetrySession(active.id, true);
+      return;
+    }
+    const entries = wrongRetryEntries(WrongBook.STATUS.UNRESOLVED);
+    if (!entries.length) {
+      toast('暂无可重练的错题');
+      return;
+    }
+    let index = Number(startIndex);
+    if (!Number.isInteger(index) || index < 0 || index >= entries.length) index = 0;
+    const ordered = entries.slice(index).concat(entries.slice(0, index));
+    const session = startWrongRetryEntries(ordered, 0);
+    if (session) showWrongRetrySession(session.id, true);
+  }
+
+  function openWrongRetryHistory(navigate) {
+    state.retry = { view: 'history', sessionId: '', resultSessionId: '' };
+    if (navigate) goSub('wrong-retry', {});
+    else render();
+  }
+
+  function startWrongRetryFromEntry(questionId) {
+    const entry = WrongBook.getEntry(questionId);
+    if (!entry || !entry.question) {
+      toast('该错题缺少题目快照，无法重练');
+      return;
+    }
+    const session = startWrongRetryEntries([entry], 0);
+    if (session) showWrongRetrySession(session.id, true);
+  }
+
+  function startWrongRetryFromResolved() {
+    const entries = wrongRetryEntries(WrongBook.STATUS.RESOLVED);
+    if (!entries.length) {
+      toast('暂无已解决错题可供重练');
+      return;
+    }
+    const session = startWrongRetryEntries(entries, 0);
+    if (session) showWrongRetrySession(session.id, false);
+  }
+
+  function startWrongRetryFromItem(sessionId, itemId) {
+    const source = WrongRetry.getSession(sessionId);
+    if (!source) { toast('重练会话不存在'); return; }
+    const item = source.items.find(function (entry) { return entry.itemId === itemId; });
+    if (!item || !item.questionSnapshot) { toast('该题缺少题目快照，无法重练'); return; }
+    const session = startWrongRetryEntries([{
+      questionId: item.questionId,
+      noteId: item.noteId,
+      field: item.field,
+      questionSource: item.questionSource,
+      question: item.questionSnapshot
+    }], 0);
+    if (session) showWrongRetrySession(session.id, false);
+  }
+
+  function chooseWrongRetryOption(key, text) {
+    const session = WrongRetry.getSession(state.retry.sessionId);
+    if (!session || session.status !== WrongRetry.STATUS.IN_PROGRESS) return;
+    const item = session.items[session.currentIndex];
+    if (!item) return;
+    try {
+      const result = WrongRetry.answerItem(session.id, item.itemId, key, text);
+      state.retry.resultSessionId = result.session.status === WrongRetry.STATUS.COMPLETED ? session.id : '';
+      render({ keepScroll: true });
+    } catch (error) {
+      wrongRetryError(error);
+    }
+  }
+
+  function wrongRetryNext() {
+    const session = WrongRetry.getSession(state.retry.sessionId);
+    if (!session) return;
+    if (state.retry.resultSessionId === session.id) {
+      state.retry.resultSessionId = '';
+      render();
+      return;
+    }
+    if (session.status !== WrongRetry.STATUS.IN_PROGRESS) return;
+    try {
+      const advanced = WrongRetry.advanceSession(session.id);
+      if (!advanced.hasNext) WrongRetry.completeSession(session.id);
+      render();
+    } catch (error) {
+      wrongRetryError(error);
+    }
+  }
+
+  function abandonWrongRetry() {
+    const session = WrongRetry.getSession(state.retry.sessionId);
+    if (!session || session.status !== WrongRetry.STATUS.IN_PROGRESS) return;
+    if (!window.confirm('放弃本次错题重练？已作答内容会保留在重练历史中。')) return;
+    try {
+      WrongRetry.abandonSession(session.id);
+      openWrongRetryHistory(false);
+    } catch (error) {
+      wrongRetryError(error);
+    }
+  }
+
+  function wrongRetryPanelHTML() {
+    const storeStatus = WrongRetry.getStoreStatus();
+    if (!storeStatus.ok) {
+      return '<div class="practice-entry card"><div class="practice-entry__icon">!</div>' +
+        '<div class="practice-entry__body"><div class="practice-entry__title">错题重练数据不可用</div>' +
+        '<div class="practice-entry__desc">' + esc(storeStatus.error || '重练记录解析失败') + '，原始数据未被覆盖。</div></div></div>';
+    }
+    const active = WrongRetry.getActiveSession();
+    const sessions = WrongRetry.listSessions();
+    let html = '';
+    if (active) {
+      const answered = active.items.filter(function (item) { return Boolean(item.answer); }).length;
+      html += '<div class="practice-entry card"><div class="practice-entry__icon">↻</div>' +
+        '<div class="practice-entry__body"><div class="practice-entry__title">继续错题重练</div>' +
+        '<div class="practice-entry__desc">已答 ' + answered + ' / ' + active.items.length + ' 题；独立于正式复习</div></div>' +
+        '<button class="primary-btn practice-entry__btn" data-action="wrong-retry-resume">继续</button></div>';
+    }
+    html += '<div class="brief-entry card" data-action="wrong-retry-history">' +
+      '<div class="brief-entry__icon">▤</div><div class="brief-entry__body">' +
+      '<div class="brief-entry__title">错题重练历史</div>' +
+      '<div class="brief-entry__desc">' + (sessions.length ? '已保存 ' + sessions.length + ' 次重练会话；不覆盖旧记录' : '暂无重练会话；重练不影响正式复习') + '</div></div>' +
+      '<div class="chevron-right"></div></div>';
+    return html;
+  }
+
+  function renderWrongRetryErrorPage(message) {
+    return '<div class="pkm-page" id="view-wrong-retry">' + pageHeader('错题重练', { back: true }) +
+      '<div class="page-content answer-page">' +
+      emptyStateHTML({ title: '重练记录暂不可用', desc: message || '重练记录数据解析失败', actionText: '返回', action: 'back', icon: 'review' }) +
+      '</div></div>';
+  }
+
+  function renderWrongRetry() {
+    const storeStatus = WrongRetry.getStoreStatus();
+    if (!storeStatus.ok) return renderWrongRetryErrorPage(storeStatus.error);
+    if (state.retry.view === 'history') return renderWrongRetryHistory();
+    let session = state.retry.sessionId ? WrongRetry.getSession(state.retry.sessionId) : null;
+    if (!session) session = WrongRetry.getActiveSession();
+    if (!session) return renderWrongRetryHistory();
+    state.retry = {
+      view: 'session',
+      sessionId: session.id,
+      resultSessionId: state.retry.resultSessionId === session.id ? session.id : ''
+    };
+    if (session.status === WrongRetry.STATUS.IN_PROGRESS || state.retry.resultSessionId === session.id) {
+      return renderWrongRetryInProgress(session);
+    }
+    return renderWrongRetryFinished(session);
+  }
+
+  function renderWrongRetryInProgress(session) {
+    const item = session.items[session.currentIndex];
+    if (!item) return renderWrongRetryErrorPage('当前重练题目不存在');
+    const q = item.questionSnapshot;
+    const result = item.answer;
+    const optionsHtml = (q.options || []).map(function (option) {
+      let cls = 'answer-option';
+      if (!result && option.key === (state.retry.selectedKey || '')) cls += ' is-selected';
+      if (result && option.text === result.answerText) cls += ' is-correct';
+      if (result && result.correct === false && option.text === result.selectedText) cls += ' is-wrong';
+      if (result) cls += ' is-locked';
+      return '<button class="' + cls + '" data-action="wrong-retry-option" data-key="' + esc(option.key) + '" data-text="' + esc(option.text) + '">' +
+        '<span class="answer-option__key">' + esc(option.key) + '</span>' +
+        '<span class="answer-option__text">' + esc(option.text) + '</span></button>';
+    }).join('');
+    const nextLabel = session.currentIndex + 1 < session.items.length ? '下一题' : '查看完成';
+    const abandonHtml = session.status === WrongRetry.STATUS.IN_PROGRESS
+      ? '<button class="ghost-btn" data-action="wrong-retry-abandon">放弃本次重练</button>'
+      : '';
+    const resultHtml = result ? (
+      '<div class="answer-result ' + (result.correct ? 'is-correct' : 'is-wrong') + '">' +
+      '<div class="answer-result__top"><div class="answer-result__icon">' + (result.correct ? '✓' : '×') + '</div>' +
+      '<div><div class="answer-result__title">' + (result.correct ? '回答正确' : '回答错误') + '</div>' +
+      '<div class="answer-result__sub">重练结果已独立保存，不改变正式复习记录</div></div></div>' +
+      (result.answerText ? '<div class="answer-result__row"><span class="answer-result__label">正确答案</span><span class="answer-result__value">' + esc(result.answerText) + '</span></div>' : '') +
+      (result.correct === false ? '<div class="answer-result__row"><span class="answer-result__label">你的答案</span><span class="answer-result__value answer-result__value--wrong">' + esc(result.selectedText) + '</span></div>' : '') +
+      (result.explanation ? '<div class="answer-result__explain">' + esc(result.explanation) + '</div>' : '') +
+      '<button class="primary-btn answer-next-btn" data-action="wrong-retry-next">' + nextLabel + '</button>' +
+      '</div>'
+    ) : '';
+    const color = q.domainColor || (q.domainId ? getDomain(q.domainId).color : '#888888');
+    return '<div class="pkm-page" id="view-wrong-retry">' + pageHeader('错题重练', { back: true }) +
+      '<div class="page-content answer-page">' +
+      '<div class="answer-head"><div class="answer-head__domain"><div class="answer-head__dot" style="background:' + esc(color) + ';"></div>' +
+      '<span>' + esc(q.domainName || '') + '</span></div>' +
+      '<div class="answer-head__progress">第 ' + (session.currentIndex + 1) + ' 题 / ' + session.items.length + ' 题</div></div>' +
+      '<div class="answer-card"><div class="answer-card__tag">' + esc(q.fieldLabel || '错题重练') + '</div>' +
+      '<div class="answer-card__stem">' + esc(q.stem || '') + '</div>' +
+      '<div class="answer-options">' + optionsHtml + '</div>' +
+      (!result ? '<div class="answer-hint">选择答案后立即判题并保存到独立重练历史</div>' : '') +
+      '</div>' + resultHtml +
+      abandonHtml +
+      '</div></div>';
+  }
+
+  function wrongRetryStatusText(status) {
+    if (status === WrongRetry.STATUS.COMPLETED) return '已完成';
+    if (status === WrongRetry.STATUS.ABANDONED) return '已放弃';
+    return '进行中';
+  }
+
+  function wrongRetryStatusClass(status) {
+    if (status === WrongRetry.STATUS.COMPLETED) return 'is-correct';
+    if (status === WrongRetry.STATUS.ABANDONED) return 'is-wrong';
+    return 'is-pending';
+  }
+
+  function renderWrongRetryFinished(session) {
+    const total = session.items.length;
+    const answered = session.items.filter(function (item) { return Boolean(item.answer); }).length;
+    const correct = session.items.filter(function (item) { return item.answer && item.answer.correct === true; }).length;
+    const wrong = session.items.filter(function (item) { return item.answer && item.answer.correct === false; }).length;
+    const accuracy = answered ? Math.round(correct * 100 / answered) : 0;
+    const finishedAt = session.status === WrongRetry.STATUS.COMPLETED ? session.completedAt : session.abandonedAt;
+    const itemsHtml = session.items.map(function (item) {
+      const answer = item.answer;
+      const q = item.questionSnapshot;
+      return '<div class="answer-review__item ' + (answer ? (answer.correct ? 'is-correct' : 'is-wrong') : '') + '">' +
+        '<div class="answer-review__stem">' + esc(q.stem || '') + '</div>' +
+        (answer
+          ? '<div class="answer-review__row">你的答案：' + esc(answer.selectedText) + '</div>' +
+            '<div class="answer-review__row">正确答案：' + esc(answer.answerText) + '</div>' +
+            (answer.explanation ? '<div class="answer-review__explain">' + esc(answer.explanation) + '</div>' : '')
+          : '<div class="answer-review__row">未作答</div>') +
+        '<button class="ghost-btn" data-action="wrong-retry-practice-item" data-session-id="' + esc(session.id) +
+        '" data-item-id="' + esc(item.itemId) + '">再练此题</button>' +
+        '</div>';
+    }).join('');
+    return '<div class="pkm-page" id="view-wrong-retry">' + pageHeader(session.status === WrongRetry.STATUS.COMPLETED ? '重练完成' : '重练记录', { back: true }) +
+      '<div class="page-content answer-page">' +
+      '<div class="answer-complete card"><div class="answer-complete__badge">' + (session.status === WrongRetry.STATUS.COMPLETED ? '✓' : '—') + '</div>' +
+      '<div class="answer-complete__title">' + (session.status === WrongRetry.STATUS.COMPLETED ? '错题重练完成' : '本次错题重练已放弃') + '</div>' +
+      '<div class="answer-complete__desc">开始：' + esc(formatDateTime(session.startedAt) || session.startedAt) +
+      (finishedAt ? ' · ' + (session.status === WrongRetry.STATUS.COMPLETED ? '完成：' : '放弃：') + esc(formatDateTime(finishedAt) || finishedAt) : '') + '</div>' +
+      '<div class="answer-complete__stats"><div><div class="answer-complete__num">' + total + '</div><div class="answer-complete__label">总题数</div></div>' +
+      '<div><div class="answer-complete__num">' + correct + '</div><div class="answer-complete__label">答对</div></div>' +
+      '<div><div class="answer-complete__num">' + wrong + '</div><div class="answer-complete__label">答错</div></div>' +
+      '<div><div class="answer-complete__num">' + accuracy + '%</div><div class="answer-complete__label">正确率</div></div></div></div>' +
+      '<div class="answer-review"><div class="answer-review__toggle"><span>本轮结果</span><span>' + answered + ' / ' + total + ' 题已答</span></div>' +
+      '<div class="answer-review__list">' + itemsHtml + '</div></div>' +
+      '<button class="primary-btn" data-action="wrong-retry-history-list">返回重练历史</button>' +
+      '<button class="ghost-btn" data-action="wrong-retry-history-all">全部重练历史</button>' +
+      '</div></div>';
+  }
+
+  function renderWrongRetryHistory() {
+    const sessions = WrongRetry.listSessions();
+    const stats = WrongRetry.stats();
+    const active = WrongRetry.getActiveSession();
+    const resolved = wrongRetryEntries(WrongBook.STATUS.RESOLVED);
+    let html = '<div class="pkm-page" id="view-wrong-retry">' + pageHeader('重练历史', { back: true }) +
+      '<div class="page-content answer-page">' +
+      '<div class="answer-complete card"><div class="answer-complete__badge">↻</div>' +
+      '<div class="answer-complete__title">错题重练统计</div>' +
+      '<div class="answer-complete__desc">累计统计仅包含已完成会话；中断会话保留历史但不计入</div>' +
+      '<div class="answer-complete__stats"><div><div class="answer-complete__num">' + stats.sessionCount + '</div><div class="answer-complete__label">完成会话</div></div>' +
+      '<div><div class="answer-complete__num">' + stats.questionCount + '</div><div class="answer-complete__label">重练题目</div></div>' +
+      '<div><div class="answer-complete__num">' + stats.correctCount + '</div><div class="answer-complete__label">答对</div></div>' +
+      '<div><div class="answer-complete__num">' + stats.accuracy + '%</div><div class="answer-complete__label">正确率</div></div></div>' +
+      '<div class="answer-complete__daily">最近完成：' + (stats.lastRetryAt ? esc(formatDateTime(stats.lastRetryAt)) : '暂无') + '</div></div>';
+    if (!active && resolved.length) {
+      html += '<div class="practice-entry card"><div class="practice-entry__icon">✓</div><div class="practice-entry__body">' +
+        '<div class="practice-entry__title">已解决错题</div><div class="practice-entry__desc">可再次重练已解决错题；答错会重新回到待解决状态</div></div>' +
+        '<button class="primary-btn practice-entry__btn" data-action="wrong-retry-practice-resolved">重练已解决（' + resolved.length + '）</button></div>';
+    }
+    if (sessions.length) {
+      html += sessions.map(function (session) {
+        const answered = session.items.filter(function (item) { return Boolean(item.answer); }).length;
+        const correct = session.items.filter(function (item) { return item.answer && item.answer.correct === true; }).length;
+        const accuracy = answered ? Math.round(correct * 100 / answered) : 0;
+        const timeText = session.status === WrongRetry.STATUS.COMPLETED
+          ? '完成：' + (formatDateTime(session.completedAt) || session.completedAt)
+          : (session.status === WrongRetry.STATUS.ABANDONED
+            ? '放弃：' + (formatDateTime(session.abandonedAt) || session.abandonedAt)
+            : '开始：' + (formatDateTime(session.startedAt) || session.startedAt));
+        return '<div class="quiz-card" data-action="wrong-retry-open" data-id="' + esc(session.id) + '">' +
+          '<div class="quiz-card__top"><span class="quiz-card__no">重练</span>' +
+          '<span class="quiz-card__status ' + wrongRetryStatusClass(session.status) + '">' + wrongRetryStatusText(session.status) + '</span></div>' +
+          '<div class="quiz-card__stem">' + (session.status === WrongRetry.STATUS.COMPLETED ? '错题重练已完成' : (session.status === WrongRetry.STATUS.ABANDONED ? '错题重练已放弃' : '错题重练进行中')) + '</div>' +
+          '<div class="quiz-card__meta">' + esc(timeText) + '</div>' +
+          '<div class="quiz-card__wrong">' + answered + ' / ' + session.items.length + ' 题已答 · 正确率 ' + accuracy + '%</div>' +
+          '<div class="quiz-card__foot"><span class="quiz-card__hint">查看详情</span><span class="quiz-card__arrow">›</span></div></div>';
+      }).join('');
+    } else {
+      html += emptyStateHTML({
+        title: '还没有重练记录',
+        desc: active ? '继续当前重练会话后可在此查看记录。' : '从错题本进入重练后，历史会保存在这里。',
+        actionText: '返回错题本', action: 'back', icon: 'review'
+      });
+    }
+    html += '</div></div>';
+    return html;
+  }
+
+  function wrongRetryPracticeResolved() {
+    startWrongRetryFromResolved();
   }
 
   // ---------------- 笔记编辑 ----------------
@@ -2427,7 +3181,10 @@
             (res.briefRecords ? '、' + res.briefRecords + ' 条精简复习记录' : '') +
             (res.qaRecords ? '、' + res.qaRecords + ' 条训练记录' : '') +
             (res.learning ? '、' + res.learning + ' 条学习记录' : '') +
-            (res.dailyQuizRecords ? '、' + res.dailyQuizRecords + ' 天每日选择题记录' : ''));
+            (res.dailyQuizRecords ? '、' + res.dailyQuizRecords + ' 天每日选择题记录' : '') +
+            (res.ambiguousRecordRefs ? '；另有 ' + res.ambiguousRecordRefs + ' 条答题记录的 noteId 因冲突待核验' : '') +
+            (res.ambiguousDailyRecordRefs ? '；另有 ' + res.ambiguousDailyRecordRefs + ' 天每日选择题主记录的 noteId 因冲突待核验' : '') +
+            (res.ambiguousDailyQuestionRefs ? '；另有 ' + res.ambiguousDailyQuestionRefs + ' 道每日选择题快照的 noteId 因冲突待核验' : ''));
         }
         event.target.value = '';
         render({ keepScroll: true });
@@ -2739,11 +3496,13 @@
       case 'daily-quiz-submit': submitDailyAnswer(); return;
       case 'daily-quiz-next': dailyQuizNext(); return;
       case 'review-tab':
+        if (state.review.tab !== (el.dataset.tab || 'today')) state.review.openWrongId = '';
         state.review.tab = el.dataset.tab || 'today';
         render();
         return;
       case 'review-domain':
         state.review.domainId = el.dataset.id || '';
+        state.review.openWrongId = '';
         render();
         return;
       case 'open-settings':
@@ -2759,11 +3518,51 @@
       case 'open-quiz':
         openReviewItem(state.review.tab, Number(el.dataset.index));
         return;
+      case 'wrong-status':
+        setWrongBookStatus(el.dataset.status);
+        return;
+      case 'wrong-card-toggle':
+        toggleWrongBookCard(el.dataset.id);
+        return;
+      case 'wrong-retry-entry':
+        startWrongRetryFromEntry(el.dataset.id);
+        return;
       case 'choose-option':
         if (state.answer) chooseAnswer(el.dataset.key, el.dataset.text);
         return;
       case 'answer-next': answerNext(); return;
       case 'answer-back': back(); return;
+      case 'wrong-retry-resume': {
+        const active = WrongRetry.getActiveSession();
+        if (active) showWrongRetrySession(active.id, true);
+        else toast('没有进行中的错题重练');
+        return;
+      }
+      case 'wrong-retry-history':
+        openWrongRetryHistory(true);
+        return;
+      case 'wrong-retry-open':
+        showWrongRetrySession(el.dataset.id, false);
+        return;
+      case 'wrong-retry-option':
+        chooseWrongRetryOption(el.dataset.key, el.dataset.text);
+        return;
+      case 'wrong-retry-next':
+        wrongRetryNext();
+        return;
+      case 'wrong-retry-abandon':
+        abandonWrongRetry();
+        return;
+      case 'wrong-retry-history-list':
+      case 'wrong-retry-history-all':
+        openWrongRetryHistory(false);
+        return;
+      case 'wrong-retry-practice-item':
+        startWrongRetryFromItem(el.dataset.sessionId, el.dataset.itemId);
+        return;
+      case 'wrong-retry-practice-resolved':
+        startWrongRetryFromResolved();
+        return;
       case 'toggle-review-list':
         if (state.answer) { state.answer.reviewOpen = state.answer.reviewOpen === false; render({ keepScroll: true }); }
         return;

@@ -699,10 +699,430 @@ function restoreStorageValue(key, raw) {
   }
 }
 
-function writeImportStorage(mainJson, dailyJson) {
+// ---------- 错题重练（独立命名空间，不写入正式 records / dailyQuizRecords）----------
+const WRONG_RETRY_STORAGE_KEY = 'wrongBookRetrySessions';
+
+const WrongRetry = (function () {
+  const VERSION = 1;
+  const STATUS = {
+    IN_PROGRESS: 'in_progress',
+    COMPLETED: 'completed',
+    ABANDONED: 'abandoned'
+  };
+
+  function blankStore() {
+    return { version: VERSION, sessions: {} };
+  }
+
+  function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function text(value) {
+    return value === undefined || value === null ? '' : String(value);
+  }
+
+  function clone(value) {
+    if (value === undefined) return undefined;
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function nowIso(options) {
+    if (options && options.now) {
+      const value = text(options.now);
+      if (value) return value;
+    }
+    return new Date().toISOString();
+  }
+
+  function validQuestionSnapshot(snapshot, questionId) {
+    if (!isPlainObject(snapshot)) return false;
+    if (text(snapshot.id) !== text(questionId)) return false;
+    if (typeof snapshot.stem !== 'string' || !snapshot.stem) return false;
+    if (!Array.isArray(snapshot.options) || !snapshot.options.length) return false;
+    if (!text(snapshot.answerKey) && !text(snapshot.answerText)) return false;
+    return true;
+  }
+
+  function validateAnswer(answer) {
+    if (!isPlainObject(answer)) throw new Error('重练答案必须是对象');
+    if (!text(answer.eventId)) throw new Error('重练答案缺少 eventId');
+    if (typeof answer.correct !== 'boolean') throw new Error('重练答案 correct 无效');
+    if (typeof answer.selectedKey !== 'string' || typeof answer.selectedText !== 'string') {
+      throw new Error('重练答案选择内容无效');
+    }
+    if (typeof answer.answerKey !== 'string' || typeof answer.answerText !== 'string') {
+      throw new Error('重练答案标准答案无效');
+    }
+    if (typeof answer.explanation !== 'string') throw new Error('重练答案解析无效');
+    if (!text(answer.answeredAt) || !Number.isFinite(Date.parse(answer.answeredAt))) {
+      throw new Error('重练答案答题时间无效');
+    }
+  }
+
+  function validateStoreData(store) {
+    if (!isPlainObject(store)) throw new Error('重练记录根对象无效');
+    if (store.version !== VERSION) throw new Error('重练记录版本不兼容');
+    if (!isPlainObject(store.sessions)) throw new Error('重练会话集合无效');
+    Object.keys(store.sessions).forEach(function (sessionId) {
+      const session = store.sessions[sessionId];
+      if (!isPlainObject(session)) throw new Error('重练会话无效: ' + sessionId);
+      if (text(session.id) !== sessionId) throw new Error('重练会话 ID 不一致: ' + sessionId);
+      if ([STATUS.IN_PROGRESS, STATUS.COMPLETED, STATUS.ABANDONED].indexOf(session.status) < 0) {
+        throw new Error('重练会话状态无效: ' + sessionId);
+      }
+      if (typeof session.startedAt !== 'string' || !session.startedAt) {
+        throw new Error('重练会话开始时间无效: ' + sessionId);
+      }
+      if (typeof session.completedAt !== 'string') throw new Error('重练会话完成时间无效');
+      if (typeof session.abandonedAt !== 'string') throw new Error('重练会话放弃时间无效');
+      if (typeof session.updatedAt !== 'string') throw new Error('重练会话更新时间无效');
+      if (!Array.isArray(session.items) || !session.items.length) {
+        throw new Error('重练会话题目列表无效: ' + sessionId);
+      }
+      if (!Number.isInteger(session.currentIndex) ||
+        session.currentIndex < 0 || session.currentIndex >= session.items.length) {
+        throw new Error('重练会话当前题目索引无效: ' + sessionId);
+      }
+      const seenItems = {};
+      let allAnswered = true;
+      session.items.forEach(function (item, index) {
+        if (!isPlainObject(item)) throw new Error('重练题目项无效: ' + sessionId + '#' + index);
+        if (!text(item.itemId)) throw new Error('重练题目项缺少 itemId');
+        if (seenItems[item.itemId]) throw new Error('重练题目项 itemId 重复: ' + item.itemId);
+        seenItems[item.itemId] = true;
+        if (!text(item.questionId)) throw new Error('重练题目项缺少 questionId');
+        if (!validQuestionSnapshot(item.questionSnapshot, item.questionId)) {
+          throw new Error('重练题目快照无效: ' + item.questionId);
+        }
+        if (item.answer === null || item.answer === undefined) {
+          allAnswered = false;
+        } else {
+          validateAnswer(item.answer);
+        }
+      });
+      if (session.status === STATUS.COMPLETED) {
+        if (!allAnswered) throw new Error('已完成重练会话仍有未答题');
+        if (!session.completedAt) throw new Error('已完成重练会话缺少完成时间');
+      }
+      if (session.status === STATUS.ABANDONED && !session.abandonedAt) {
+        throw new Error('已放弃重练会话缺少放弃时间');
+      }
+      if (session.status === STATUS.IN_PROGRESS && (session.completedAt || session.abandonedAt)) {
+        throw new Error('进行中重练会话状态时间不一致');
+      }
+    });
+    return store;
+  }
+
+  function readStore() {
+    const raw = localStorage.getItem(WRONG_RETRY_STORAGE_KEY);
+    if (raw === null) return { ok: true, store: blankStore() };
+    try {
+      const parsed = JSON.parse(raw);
+      validateStoreData(parsed);
+      return { ok: true, store: parsed };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error && error.message ? error.message : '重练记录解析失败',
+        store: blankStore()
+      };
+    }
+  }
+
+  function requireStore() {
+    const result = readStore();
+    if (!result.ok) {
+      throw new Error('重练记录数据不可用，原始数据未被覆盖：' + (result.error || ''));
+    }
+    return result.store;
+  }
+
+  function saveStore(store) {
+    validateStoreData(store);
+    localStorage.setItem(WRONG_RETRY_STORAGE_KEY, JSON.stringify(store));
+    return store;
+  }
+
+  function sortedSessions(store) {
+    return Object.keys(store.sessions).map(function (id) { return store.sessions[id]; })
+      .sort(function (a, b) {
+        const at = text(a.startedAt);
+        const bt = text(b.startedAt);
+        if (at !== bt) return at < bt ? 1 : -1;
+        return text(a.id).localeCompare(text(b.id));
+      });
+  }
+
+  function listSessions() {
+    const result = readStore();
+    if (!result.ok) return [];
+    return sortedSessions(result.store).map(clone);
+  }
+
+  function getSession(sessionId) {
+    const result = readStore();
+    if (!result.ok) return null;
+    const session = result.store.sessions[text(sessionId)];
+    return session ? clone(session) : null;
+  }
+
+  function activeSessionFromStore(store) {
+    const list = sortedSessions(store).filter(function (session) {
+      return session.status === STATUS.IN_PROGRESS;
+    });
+    return list.length ? list[0] : null;
+  }
+
+  function getActiveSession() {
+    const result = readStore();
+    if (!result.ok) return null;
+    const session = activeSessionFromStore(result.store);
+    return session ? clone(session) : null;
+  }
+
+  function startSession(entries, options) {
+    const store = requireStore();
+    const active = activeSessionFromStore(store);
+    if (active) return { session: clone(active), resumed: true, skipped: 0 };
+    const list = Array.isArray(entries) ? entries : [];
+    const seen = {};
+    const items = [];
+    let skipped = 0;
+    list.forEach(function (entry) {
+      const questionId = text(entry && (entry.questionId || entry.id));
+      const snapshotSource = entry && (entry.question || entry.questionSnapshot);
+      const snapshot = isPlainObject(snapshotSource) ? clone(snapshotSource) : null;
+      if (!questionId || seen[questionId] || !validQuestionSnapshot(snapshot, questionId)) {
+        skipped += 1;
+        return;
+      }
+      seen[questionId] = true;
+      items.push({
+        itemId: DB.uid('wri'),
+        questionId: questionId,
+        noteId: text(entry.noteId) || text(snapshot.noteId),
+        field: text(entry.field) || text(snapshot.field),
+        questionSource: text(entry.questionSource || entry.source),
+        questionSnapshot: snapshot,
+        answer: null
+      });
+    });
+    if (!items.length) throw new Error('没有可重练的题目快照');
+    const startedAt = nowIso(options);
+    let currentIndex = Number(options && options.startIndex);
+    if (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= items.length) currentIndex = 0;
+    const session = {
+      id: DB.uid('wrs'),
+      type: 'wrong_retry',
+      status: STATUS.IN_PROGRESS,
+      startedAt: startedAt,
+      completedAt: '',
+      abandonedAt: '',
+      updatedAt: startedAt,
+      currentIndex: currentIndex,
+      items: items
+    };
+    store.sessions[session.id] = session;
+    saveStore(store);
+    return { session: clone(session), resumed: false, skipped: skipped };
+  }
+
+  function answerItem(sessionId, itemId, selectedKey, selectedText, options) {
+    const store = requireStore();
+    const session = store.sessions[text(sessionId)];
+    if (!session) throw new Error('重练会话不存在');
+    const item = session.items.find(function (entry) { return entry.itemId === text(itemId); });
+    if (!item) throw new Error('重练题目不存在');
+    if (item.answer) return { session: clone(session), duplicate: true };
+    if (session.status !== STATUS.IN_PROGRESS) throw new Error('重练会话当前不可答题');
+    if (typeof Questions === 'undefined' || !Questions || typeof Questions.gradeQuestion !== 'function') {
+      throw new Error('判题模块不可用');
+    }
+    const graded = Questions.gradeQuestion(item.questionSnapshot, selectedKey, selectedText);
+    if (!graded) throw new Error('答案无效，请重新选择');
+    const answeredAt = nowIso(options);
+    item.answer = {
+      eventId: DB.uid('wre'),
+      answeredAt: answeredAt,
+      selectedKey: graded.selectedKey,
+      selectedText: graded.selectedText,
+      correct: graded.correct === true,
+      answerKey: text(item.questionSnapshot.answerKey),
+      answerText: text(item.questionSnapshot.answerText),
+      explanation: text(item.questionSnapshot.explanation)
+    };
+    session.updatedAt = answeredAt;
+    if (session.items.every(function (entry) { return Boolean(entry.answer); })) {
+      session.status = STATUS.COMPLETED;
+      session.completedAt = answeredAt;
+    }
+    saveStore(store);
+    return { session: clone(session), duplicate: false };
+  }
+
+  function advanceSession(sessionId, options) {
+    const store = requireStore();
+    const session = store.sessions[text(sessionId)];
+    if (!session) throw new Error('重练会话不存在');
+    if (session.status !== STATUS.IN_PROGRESS) return { session: clone(session), hasNext: false };
+    const current = session.items[session.currentIndex];
+    if (!current || !current.answer) throw new Error('当前题目尚未作答');
+    let nextIndex = -1;
+    for (let i = session.currentIndex + 1; i < session.items.length; i += 1) {
+      if (!session.items[i].answer) { nextIndex = i; break; }
+    }
+    if (nextIndex < 0) {
+      for (let i = 0; i < session.currentIndex; i += 1) {
+        if (!session.items[i].answer) { nextIndex = i; break; }
+      }
+    }
+    if (nextIndex < 0) return { session: clone(session), hasNext: false };
+    session.currentIndex = nextIndex;
+    session.updatedAt = nowIso(options);
+    saveStore(store);
+    return { session: clone(session), hasNext: true };
+  }
+
+  function completeSession(sessionId, options) {
+    const store = requireStore();
+    const session = store.sessions[text(sessionId)];
+    if (!session) throw new Error('重练会话不存在');
+    if (session.status === STATUS.COMPLETED) return clone(session);
+    if (session.status !== STATUS.IN_PROGRESS) throw new Error('当前重练会话不可完成');
+    if (session.items.some(function (item) { return !item.answer; })) {
+      throw new Error('仍有未完成的重练题目');
+    }
+    const completedAt = nowIso(options);
+    session.status = STATUS.COMPLETED;
+    session.completedAt = completedAt;
+    session.updatedAt = completedAt;
+    saveStore(store);
+    return clone(session);
+  }
+
+  function abandonSession(sessionId, options) {
+    const store = requireStore();
+    const session = store.sessions[text(sessionId)];
+    if (!session) throw new Error('重练会话不存在');
+    if (session.status === STATUS.ABANDONED) return clone(session);
+    if (session.status !== STATUS.IN_PROGRESS) throw new Error('当前重练会话不可放弃');
+    const abandonedAt = nowIso(options);
+    session.status = STATUS.ABANDONED;
+    session.abandonedAt = abandonedAt;
+    session.updatedAt = abandonedAt;
+    saveStore(store);
+    return clone(session);
+  }
+
+  function stats() {
+    const result = readStore();
+    const empty = {
+      sessionCount: 0,
+      questionCount: 0,
+      correctCount: 0,
+      wrongCount: 0,
+      accuracy: 0,
+      lastRetryAt: ''
+    };
+    if (!result.ok) return empty;
+    const completed = Object.keys(result.store.sessions).map(function (id) {
+      return result.store.sessions[id];
+    }).filter(function (session) { return session.status === STATUS.COMPLETED; });
+    let questionCount = 0;
+    let correctCount = 0;
+    let wrongCount = 0;
+    let lastRetryAt = '';
+    completed.forEach(function (session) {
+      if (session.completedAt && (!lastRetryAt || session.completedAt > lastRetryAt)) {
+        lastRetryAt = session.completedAt;
+      }
+      session.items.forEach(function (item) {
+        if (!item.answer) return;
+        questionCount += 1;
+        if (item.answer.correct === true) correctCount += 1;
+        else wrongCount += 1;
+      });
+    });
+    return {
+      sessionCount: completed.length,
+      questionCount: questionCount,
+      correctCount: correctCount,
+      wrongCount: wrongCount,
+      accuracy: questionCount ? Math.round(correctCount * 100 / questionCount) : 0,
+      lastRetryAt: lastRetryAt
+    };
+  }
+
+  function getStoreStatus() {
+    const result = readStore();
+    return { ok: result.ok, error: result.error || '', version: VERSION };
+  }
+
+  function getExportState() {
+    const result = readStore();
+    return { ok: result.ok, error: result.error || '', store: result.ok ? clone(result.store) : null };
+  }
+
+  function validateImport(raw) {
+    validateStoreData(raw);
+    return clone(raw);
+  }
+
+  function remapImportNoteIds(store, noteIdMap, ambiguousNoteIds) {
+    validateStoreData(store);
+    const output = clone(store);
+    Object.keys(output.sessions).forEach(function (sessionId) {
+      output.sessions[sessionId].items.forEach(function (item) {
+        const snapshot = item.questionSnapshot;
+        const sourceNoteId = text(item.noteId) || text(snapshot && snapshot.noteId);
+        if (!sourceNoteId) return;
+        if (ambiguousNoteIds && ambiguousNoteIds[sourceNoteId]) {
+          item.noteIdRemapPending = true;
+          return;
+        }
+        const mapped = noteIdMap && noteIdMap[sourceNoteId];
+        if (!mapped || mapped === sourceNoteId) return;
+        if (!item.noteIdOriginal) item.noteIdOriginal = sourceNoteId;
+        item.noteId = mapped;
+        if (snapshot && text(snapshot.noteId)) {
+          if (!snapshot.noteIdOriginal) snapshot.noteIdOriginal = sourceNoteId;
+          snapshot.noteId = mapped;
+        }
+      });
+    });
+    validateStoreData(output);
+    return output;
+  }
+
+  return {
+    VERSION: VERSION,
+    STATUS: STATUS,
+    blankStore: blankStore,
+    getStoreStatus: getStoreStatus,
+    getActiveSession: getActiveSession,
+    getSession: getSession,
+    listSessions: listSessions,
+    startSession: startSession,
+    answerItem: answerItem,
+    advanceSession: advanceSession,
+    completeSession: completeSession,
+    abandonSession: abandonSession,
+    stats: stats,
+    getExportState: getExportState,
+    validateImport: validateImport,
+    remapImportNoteIds: remapImportNoteIds
+  };
+})();
+
+function writeImportStorage(mainJson, dailyJson, wrongRetryJson) {
   const entries = [];
   if (mainJson !== null) entries.push({ key: STORAGE_KEY, value: mainJson });
   if (dailyJson !== null) entries.push({ key: DAILY_QUIZ_STORAGE_KEY, value: dailyJson });
+  if (wrongRetryJson !== null && wrongRetryJson !== undefined) {
+    entries.push({ key: WRONG_RETRY_STORAGE_KEY, value: wrongRetryJson });
+  }
   if (!entries.length) return;
   const previous = entries.map(function (entry) {
     return { key: entry.key, value: localStorage.getItem(entry.key) };
@@ -736,6 +1156,7 @@ function exportJSON() {
   const db = DB.load();
   const relations = collectRelationsForExport(db);
   const dailyQuizRecords = loadDailyQuizRecords();
+  const wrongRetryState = WrongRetry.getExportState();
   return JSON.stringify({
     format: 'pkm-backup',
     version: 1,
@@ -748,7 +1169,8 @@ function exportJSON() {
       qaRecords: db.qaRecords.length,
       relations: relations.length,
       learningRecords: db.learning.length,
-      dailyQuizDays: Object.keys(dailyQuizRecords).length
+      dailyQuizDays: Object.keys(dailyQuizRecords).length,
+      wrongRetrySessions: wrongRetryState.ok ? Object.keys(wrongRetryState.store.sessions).length : 0
     },
     data: {
       notes: db.notes.map(cleanForExport),
@@ -761,7 +1183,8 @@ function exportJSON() {
     web: {
       settings: db.settings,
       dailyTask: db.dailyTask,
-      dailyQuizRecords: dailyQuizRecords
+      dailyQuizRecords: dailyQuizRecords,
+      wrongRetrySessions: wrongRetryState.ok ? wrongRetryState.store : undefined
     }
   }, null, 2);
 }
@@ -931,6 +1354,7 @@ function collectImportPayload(parsed) {
   let settings = null;
   let dailyTask = null;
   let dailyQuizRecords;
+  let wrongRetrySessions;
   let hasMainPayload = false;
 
   function addNote(raw) { if (isPlainObject(raw)) notes.push(raw); }
@@ -955,12 +1379,21 @@ function collectImportPayload(parsed) {
       if (Object.prototype.hasOwnProperty.call(obj.web, 'dailyQuizRecords')) {
         dailyQuizRecords = obj.web.dailyQuizRecords;
       }
+      if (Object.prototype.hasOwnProperty.call(obj.web, 'wrongRetrySessions')) {
+        wrongRetrySessions = obj.web.wrongRetrySessions;
+      }
     }
     if (Object.prototype.hasOwnProperty.call(obj, 'dailyQuizRecords')) {
       dailyQuizRecords = obj.dailyQuizRecords;
     }
     if (Object.prototype.hasOwnProperty.call(obj, 'daily_quiz_records')) {
       dailyQuizRecords = obj.daily_quiz_records;
+    }
+    if (Object.prototype.hasOwnProperty.call(obj, 'wrongRetrySessions')) {
+      wrongRetrySessions = obj.wrongRetrySessions;
+    }
+    if (Object.prototype.hasOwnProperty.call(obj, 'wrong_retry_sessions')) {
+      wrongRetrySessions = obj.wrong_retry_sessions;
     }
     if (Array.isArray(obj.notes)) { hasMainPayload = true; obj.notes.forEach(addNote); }
     if (Array.isArray(obj.review_records)) { hasMainPayload = true; obj.review_records.forEach(addRecord); }
@@ -1008,7 +1441,7 @@ function collectImportPayload(parsed) {
   }
   return {
     notes, records, briefRecords, qaRecords, relations, learning, settings, dailyTask,
-    dailyQuizRecords, hasMainPayload
+    dailyQuizRecords, wrongRetrySessions, hasMainPayload
   };
 }
 
@@ -1019,6 +1452,10 @@ function importJSON(text) {
   const collected = collectImportPayload(parsed);
   const hasDailyQuizRecords = collected.dailyQuizRecords !== undefined;
   if (hasDailyQuizRecords) validateDailyQuizRecords(collected.dailyQuizRecords);
+  const hasWrongRetrySessions = collected.wrongRetrySessions !== undefined;
+  const importedWrongRetry = hasWrongRetrySessions
+    ? WrongRetry.validateImport(collected.wrongRetrySessions)
+    : null;
   const hasMainPayload = collected.hasMainPayload || Boolean(
     collected.notes.length || collected.records.length || collected.briefRecords.length ||
     collected.qaRecords.length || collected.relations.length || collected.learning.length ||
@@ -1031,6 +1468,10 @@ function importJSON(text) {
   const seenQaIds = {};
   const seenLearningIds = {};
   const noteIdMap = {};
+  const ambiguousNoteIds = {};
+  let ambiguousRecordRefs = 0;
+  const ambiguousDailyRecordRefs = [];
+  const ambiguousDailyQuestionRefs = [];
   db.notes = collected.notes.map(function (raw) {
     const note = Object.assign({}, raw);
     if (!note.id && raw._id) note.id = String(raw._id);
@@ -1042,6 +1483,7 @@ function importJSON(text) {
       if (sourceId === undefined || sourceId === null || sourceId === '') return;
       const key = String(sourceId);
       if (!noteIdMap[key]) noteIdMap[key] = note.id;
+      else if (noteIdMap[key] !== note.id) ambiguousNoteIds[key] = true;
     });
     if (!note.tags) note.tags = [];
     note.tags = normalizeTags(note.tags);
@@ -1061,8 +1503,61 @@ function importJSON(text) {
     if (seenRecordIds[rec.id]) rec.id = DB.uid('qr');
     seenRecordIds[rec.id] = true;
     rec.type = 'quiz_answer';
+    if (rec.noteId !== undefined && rec.noteId !== null && rec.noteId !== '') {
+      const sourceNoteId = String(rec.noteId);
+      if (ambiguousNoteIds[sourceNoteId]) {
+        rec.noteIdOriginal = sourceNoteId;
+        rec.noteId = '';
+        rec.noteIdRemapPending = true;
+        ambiguousRecordRefs += 1;
+      } else if (noteIdMap[sourceNoteId]) {
+        if (noteIdMap[sourceNoteId] !== sourceNoteId && !rec.noteIdOriginal) {
+          rec.noteIdOriginal = sourceNoteId;
+        }
+        rec.noteId = noteIdMap[sourceNoteId];
+      }
+    }
     return rec;
   });
+  if (hasDailyQuizRecords) {
+    Object.keys(collected.dailyQuizRecords).forEach(function (date) {
+      const dayRecord = collected.dailyQuizRecords[date];
+      if (!dayRecord || typeof dayRecord !== 'object') return;
+      if (dayRecord.noteId !== undefined && dayRecord.noteId !== null && dayRecord.noteId !== '') {
+        const recordNoteId = String(dayRecord.noteId);
+        if (ambiguousNoteIds[recordNoteId]) {
+          dayRecord.noteIdRemapPending = true;
+          ambiguousDailyRecordRefs.push({ date: date, noteId: recordNoteId });
+        } else if (noteIdMap[recordNoteId]) {
+          if (noteIdMap[recordNoteId] !== recordNoteId && !dayRecord.noteIdOriginal) {
+            dayRecord.noteIdOriginal = recordNoteId;
+          }
+          dayRecord.noteId = noteIdMap[recordNoteId];
+        }
+      }
+      const questions = Array.isArray(dayRecord.questions) ? dayRecord.questions : [];
+      questions.forEach(function (question) {
+        if (!question || typeof question !== 'object') return;
+        if (question.noteId === undefined || question.noteId === null || question.noteId === '') return;
+        const sourceNoteId = String(question.noteId);
+        if (!sourceNoteId) return;
+        if (ambiguousNoteIds[sourceNoteId]) {
+          question.noteIdRemapPending = true;
+          ambiguousDailyQuestionRefs.push({
+            date: date,
+            questionId: question.id === undefined || question.id === null ? '' : String(question.id),
+            noteId: sourceNoteId
+          });
+          return;
+        }
+        const mappedNoteId = noteIdMap[sourceNoteId];
+        if (mappedNoteId && mappedNoteId !== sourceNoteId) {
+          if (!question.noteIdOriginal) question.noteIdOriginal = sourceNoteId;
+          question.noteId = mappedNoteId;
+        }
+      });
+    });
+  }
   db.briefRecords = collected.briefRecords.map(function (raw) {
     const rec = Object.assign({}, raw);
     if (!rec.id && raw._id) rec.id = String(raw._id);
@@ -1180,9 +1675,17 @@ function importJSON(text) {
   if (collected.settings) db.settings = Object.assign({}, db.settings, collected.settings);
   if (collected.dailyTask) db.dailyTask = collected.dailyTask;
   db.seeded = true;
+  let importedWrongRetryJson = null;
+  let importedWrongRetryCount = 0;
+  if (hasWrongRetrySessions) {
+    const mappedWrongRetry = WrongRetry.remapImportNoteIds(importedWrongRetry, noteIdMap, ambiguousNoteIds);
+    importedWrongRetryJson = JSON.stringify(mappedWrongRetry);
+    importedWrongRetryCount = Object.keys(mappedWrongRetry.sessions).length;
+  }
   writeImportStorage(
     hasMainPayload ? JSON.stringify(db) : null,
-    hasDailyQuizRecords ? JSON.stringify(collected.dailyQuizRecords) : null
+    hasDailyQuizRecords ? JSON.stringify(collected.dailyQuizRecords) : null,
+    importedWrongRetryJson
   );
   const dailyQuizDays = hasDailyQuizRecords ? Object.keys(collected.dailyQuizRecords).length : 0;
   return {
@@ -1192,12 +1695,686 @@ function importJSON(text) {
     qaRecords: db.qaRecords.length,
     relations: db.relations.length,
     learning: db.learning.length,
-    dailyQuizRecords: dailyQuizDays
+    dailyQuizRecords: dailyQuizDays,
+    wrongRetrySessions: importedWrongRetryCount,
+    ambiguousNoteIds: Object.keys(ambiguousNoteIds),
+    ambiguousRecordRefs: ambiguousRecordRefs,
+    ambiguousDailyRecordRefs: ambiguousDailyRecordRefs.length,
+    ambiguousDailyRecords: ambiguousDailyRecordRefs,
+    ambiguousDailyQuestionRefs: ambiguousDailyQuestionRefs.length,
+    ambiguousDailyQuestions: ambiguousDailyQuestionRefs
   };
 }
+
+// ---------- 统一错题数据层（4A） ----------
+const WrongBook = (function () {
+  const VERSION = 1;
+  const SOURCES = {
+    PRACTICE: 'practice',
+    TODAY: 'today',
+    WRONG: 'wrong',
+    OVERDUE: 'overdue',
+    MASTERED: 'mastered',
+    DAILY_QUIZ: 'daily_quiz',
+    WRONG_RETRY: 'wrong_retry',
+    UNKNOWN: 'unknown'
+  };
+  const SOURCE_VALUES = Object.keys(SOURCES).map(function (key) { return SOURCES[key]; });
+  const STATUS = {
+    UNRESOLVED: 'unresolved',
+    RESOLVED: 'resolved'
+  };
+
+  function sourceForMode(mode) {
+    return SOURCE_VALUES.indexOf(mode) > -1 ? mode : SOURCES.UNKNOWN;
+  }
+
+  function normalizeSource(source) {
+    return SOURCE_VALUES.indexOf(source) > -1 ? source : SOURCES.UNKNOWN;
+  }
+
+  function text(value) {
+    return value === undefined || value === null ? '' : String(value);
+  }
+
+  function parseDateOnly(value) {
+    const raw = text(value);
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const start = new Date(year, month - 1, day);
+    if (start.getFullYear() !== year || start.getMonth() !== month - 1 || start.getDate() !== day) return null;
+    return {
+      kind: 'date',
+      raw: raw,
+      date: raw,
+      startMs: start.getTime(),
+      endMs: new Date(year, month - 1, day + 1).getTime()
+    };
+  }
+
+  function parseTimeEvidence(value) {
+    const raw = text(value);
+    if (!raw) return null;
+    const dateOnly = parseDateOnly(raw);
+    if (dateOnly) return dateOnly;
+    if (!/\d{1,2}:\d{2}/.test(raw)) return null;
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms)) return null;
+    return { kind: 'exact', raw: raw, startMs: ms, endMs: ms };
+  }
+
+  function noTimeEvidence() {
+    return { kind: 'none', raw: '', startMs: -Infinity, endMs: Infinity };
+  }
+
+  function trustedTime(value) {
+    const evidence = parseTimeEvidence(value);
+    return evidence && evidence.kind === 'exact' ? evidence.raw : '';
+  }
+
+  function eventTimeValue(event) {
+    return event && event.timeKind === 'exact' ? event.timeStartMs : NaN;
+  }
+
+  function possibleLatest(events) {
+    if (!events.length) return [];
+    let maxLower = -Infinity;
+    events.forEach(function (event) {
+      if (event.timeStartMs > maxLower) maxLower = event.timeStartMs;
+    });
+    return events.filter(function (event) {
+      if (event.timeKind === 'none') return true;
+      if (event.timeKind === 'date') return event.timeEndMs > maxLower;
+      return event.timeStartMs >= maxLower;
+    });
+  }
+
+  function strictlyAfterEvent(after, before) {
+    if (!after || !before) return false;
+    if (after.timeKind === 'none' || before.timeKind === 'none') return false;
+    if (before.timeKind === 'date') return after.timeStartMs >= before.timeEndMs;
+    return after.timeStartMs > before.timeEndMs;
+  }
+
+  function applyEventTime(target, evidence) {
+    target.timeKind = evidence.kind;
+    target.timeStartMs = evidence.startMs;
+    target.timeEndMs = evidence.endMs;
+    target.occurredAt = evidence.kind === 'exact' ? evidence.raw : '';
+    target.eventDate = evidence.kind === 'date' ? evidence.date : '';
+  }
+
+  function mergeEventTime(target, incoming) {
+    const left = target.timeKind;
+    const right = incoming.timeKind;
+    if (right === 'none') return;
+    if (left === 'none') {
+      applyEventTime(target, {
+        kind: incoming.timeKind,
+        raw: incoming.occurredAt || incoming.eventDate,
+        date: incoming.eventDate,
+        startMs: incoming.timeStartMs,
+        endMs: incoming.timeEndMs
+      });
+      return;
+    }
+    if (left === 'exact' && right === 'date') return;
+    if (left === 'date' && right === 'exact') {
+      applyEventTime(target, {
+        kind: 'exact', raw: incoming.occurredAt, date: '', startMs: incoming.timeStartMs, endMs: incoming.timeEndMs
+      });
+      return;
+    }
+    if (left === 'exact' && right === 'exact') {
+      if (incoming.timeStartMs > target.timeStartMs) {
+        applyEventTime(target, {
+          kind: 'exact', raw: incoming.occurredAt, date: '', startMs: incoming.timeStartMs, endMs: incoming.timeEndMs
+        });
+      }
+      return;
+    }
+    if (left === 'date' && right === 'date') {
+      target.timeStartMs = Math.min(target.timeStartMs, incoming.timeStartMs);
+      target.timeEndMs = Math.max(target.timeEndMs, incoming.timeEndMs);
+      if (target.eventDate !== incoming.eventDate) target.eventDate = '';
+    }
+  }
+
+  function validQuestionSnapshot(snapshot, questionId) {
+    if (!snapshot || typeof snapshot !== 'object') return null;
+    if (snapshot.id !== questionId) return null;
+    if (typeof snapshot.stem !== 'string') return null;
+    if (!Array.isArray(snapshot.options) || !snapshot.options.length) return null;
+    return snapshot;
+  }
+
+  function currentQuestionFor(questionId, noteId) {
+    if (!questionId || !noteId) return null;
+    if (typeof Questions === 'undefined' || !Questions || typeof Questions.buildQuestionSetForNote !== 'function') return null;
+    const note = getNote(noteId);
+    if (!note) return null;
+    const set = Questions.buildQuestionSetForNote(note, listNotes());
+    return set.find(function (q) { return q && q.id === questionId; }) || null;
+  }
+
+  function eventFromRecord(record, index, order) {
+    const questionId = text(record && record.questionId);
+    if (!questionId) {
+      return { unidentified: { kind: 'record', reason: 'missing-questionId', raw: record } };
+    }
+    if (typeof record.correct !== 'boolean') {
+      return { unidentified: { kind: 'record', reason: 'invalid-correct', raw: record } };
+    }
+    const snapshot = validQuestionSnapshot(record.questionSnapshot, questionId);
+    const eventId = text(record.eventId) || ('legacy-record:' + (text(record.id) || String(index)));
+    const noteId = text(record.noteId) || (snapshot ? text(snapshot.noteId) : '');
+    const time = parseTimeEvidence(record.createdAt) || noTimeEvidence();
+    return {
+      event: {
+        eventId: eventId,
+        order: order,
+        source: normalizeSource(record.source),
+        fromRecord: true,
+        fromDaily: false,
+        legacyRecord: !text(record.eventId),
+        legacyDaily: false,
+        reliable: Boolean(text(record.eventId)),
+        correct: record.correct,
+        occurredAt: time.kind === 'exact' ? time.raw : '',
+        eventDate: time.kind === 'date' ? time.date : '',
+        timeKind: time.kind,
+        timeStartMs: time.startMs,
+        timeEndMs: time.endMs,
+        questionId: questionId,
+        noteId: noteId,
+        noteIdOriginal: text(record.noteIdOriginal),
+        noteIdRemapped: Boolean(noteId && text(record.noteIdOriginal) && text(record.noteIdOriginal) !== noteId),
+        field: text(record.field) || (snapshot ? text(snapshot.field) : ''),
+        selectedKey: text(record.selectedKey),
+        selectedText: text(record.selectedText),
+        answerKey: text(record.answerKey),
+        answerText: text(record.answerText),
+        explanation: text(record.explanation),
+        snapshot: snapshot,
+        snapshotSource: snapshot ? 'record' : '',
+        sourceConflict: false,
+        correctConflict: false,
+        noteIdRemapPending: record.noteIdRemapPending === true
+      }
+    };
+  }
+
+  function eventFromDailyAnswer(date, dailyRecord, answerKey, answer, order) {
+    const questionId = text(answer && answer.questionId) || text(answerKey);
+    if (!questionId) {
+      return { unidentified: { kind: 'daily', reason: 'missing-questionId', date: date, raw: answer } };
+    }
+    if (!answer || typeof answer.correct !== 'boolean') {
+      return { unidentified: { kind: 'daily', reason: 'invalid-correct', date: date, raw: answer } };
+    }
+    const questions = dailyRecord && Array.isArray(dailyRecord.questions) ? dailyRecord.questions : [];
+    const question = questions.find(function (q) { return q && q.id === questionId; }) || null;
+    const snapshot = validQuestionSnapshot(question, questionId);
+    const eventId = text(answer.eventId) || ('legacy-daily:' + date + ':' + questionId);
+    const answeredRaw = text(answer.answeredAt);
+    const answeredTime = answeredRaw ? parseTimeEvidence(answeredRaw) : null;
+    const time = answeredTime && answeredTime.kind === 'exact' ? answeredTime : noTimeEvidence();
+    return {
+      event: {
+        eventId: eventId,
+        order: order,
+        source: SOURCES.DAILY_QUIZ,
+        fromRecord: false,
+        fromDaily: true,
+        legacyRecord: false,
+        legacyDaily: !text(answer.eventId),
+        reliable: Boolean(text(answer.eventId)),
+        correct: answer.correct,
+        occurredAt: time.kind === 'exact' ? time.raw : '',
+        eventDate: time.kind === 'date' ? time.date : '',
+        timeKind: time.kind,
+        timeStartMs: time.startMs,
+        timeEndMs: time.endMs,
+        questionId: questionId,
+        noteId: text(answer.noteId) || (snapshot ? text(snapshot.noteId) : '') || text(dailyRecord.noteId),
+        noteIdOriginal: (snapshot && text(snapshot.noteIdOriginal)) ||
+          (snapshot && snapshot.noteIdRemapPending === true ? text(snapshot.noteId) : '') ||
+          text(answer.noteIdOriginal) || text(dailyRecord.noteIdOriginal),
+        noteIdRemapped: Boolean(
+          (snapshot && text(snapshot.noteIdOriginal) && text(snapshot.noteIdOriginal) !== text(snapshot.noteId)) ||
+          (text(dailyRecord.noteIdOriginal) && text(dailyRecord.noteIdOriginal) !== text(dailyRecord.noteId))
+        ),
+        field: text(answer.field) || (snapshot ? text(snapshot.field) : ''),
+        selectedKey: text(answer.selectedKey),
+        selectedText: text(answer.selectedText),
+        answerKey: text(answer.answerKey),
+        answerText: text(answer.answerText),
+        explanation: text(answer.explanation),
+        snapshot: snapshot,
+        snapshotSource: snapshot ? 'daily_quiz' : '',
+        sourceConflict: false,
+        correctConflict: false,
+        noteIdRemapPending: Boolean((snapshot && snapshot.noteIdRemapPending === true) || dailyRecord.noteIdRemapPending === true)
+      }
+    };
+  }
+
+  function eventFromWrongRetryAnswer(session, item, order) {
+    const answer = item && item.answer;
+    if (!answer || typeof answer.correct !== 'boolean') {
+      return { unidentified: { kind: 'wrong_retry', reason: 'invalid-answer', raw: item } };
+    }
+    const questionId = text(item.questionId);
+    const snapshot = validQuestionSnapshot(item.questionSnapshot, questionId);
+    const time = parseTimeEvidence(answer.answeredAt) || noTimeEvidence();
+    return {
+      event: {
+        eventId: text(answer.eventId) || ('legacy-wrong-retry:' + text(session && session.id) + ':' + text(item.itemId)),
+        order: order,
+        source: SOURCES.WRONG_RETRY,
+        fromRecord: false,
+        fromDaily: false,
+        fromWrongRetry: true,
+        legacyRecord: false,
+        legacyDaily: false,
+        reliable: Boolean(text(answer.eventId)),
+        correct: answer.correct,
+        occurredAt: time.kind === 'exact' ? time.raw : '',
+        eventDate: time.kind === 'date' ? time.date : '',
+        timeKind: time.kind,
+        timeStartMs: time.startMs,
+        timeEndMs: time.endMs,
+        questionId: questionId,
+        noteId: text(item.noteId) || (snapshot ? text(snapshot.noteId) : ''),
+        noteIdOriginal: text(item.noteIdOriginal),
+        noteIdRemapped: Boolean(text(item.noteIdOriginal) && text(item.noteId) && text(item.noteIdOriginal) !== text(item.noteId)),
+        field: text(item.field) || (snapshot ? text(snapshot.field) : ''),
+        selectedKey: text(answer.selectedKey),
+        selectedText: text(answer.selectedText),
+        answerKey: text(answer.answerKey),
+        answerText: text(answer.answerText),
+        explanation: text(answer.explanation),
+        snapshot: snapshot,
+        snapshotSource: snapshot ? (text(item.questionSource) || SOURCES.WRONG_RETRY) : '',
+        sourceConflict: false,
+        correctConflict: false,
+        noteIdRemapPending: item.noteIdRemapPending === true
+      }
+    };
+  }
+
+  function mergeEvent(target, incoming) {
+    if (target.correct !== incoming.correct) target.correctConflict = true;
+    if (target.source === SOURCES.UNKNOWN && incoming.source !== SOURCES.UNKNOWN) {
+      target.source = incoming.source;
+    } else if (incoming.source !== SOURCES.UNKNOWN && target.source !== incoming.source) {
+      target.sourceConflict = true;
+    }
+    if (incoming.fromDaily) {
+      target.fromDaily = true;
+      if (incoming.source !== SOURCES.UNKNOWN) target.source = incoming.source;
+      if (incoming.snapshot) {
+        target.snapshot = incoming.snapshot;
+        target.snapshotSource = incoming.snapshotSource;
+      }
+    }
+    if (incoming.fromRecord) target.fromRecord = true;
+    target.legacyRecord = target.legacyRecord || incoming.legacyRecord;
+    target.legacyDaily = target.legacyDaily || incoming.legacyDaily;
+    target.reliable = target.reliable || incoming.reliable;
+    target.noteIdRemapped = target.noteIdRemapped || incoming.noteIdRemapped;
+    target.noteIdRemapPending = target.noteIdRemapPending || incoming.noteIdRemapPending;
+    if (!target.noteId && incoming.noteId) target.noteId = incoming.noteId;
+    if (!target.noteIdOriginal && incoming.noteIdOriginal) target.noteIdOriginal = incoming.noteIdOriginal;
+    if (!target.field && incoming.field) target.field = incoming.field;
+    if (!target.selectedKey && incoming.selectedKey) target.selectedKey = incoming.selectedKey;
+    if (!target.selectedText && incoming.selectedText) target.selectedText = incoming.selectedText;
+    if (!target.answerKey && incoming.answerKey) target.answerKey = incoming.answerKey;
+    if (!target.answerText && incoming.answerText) target.answerText = incoming.answerText;
+    if (!target.explanation && incoming.explanation) target.explanation = incoming.explanation;
+    mergeEventTime(target, incoming);
+    if (!target.snapshot && incoming.snapshot) {
+      target.snapshot = incoming.snapshot;
+      target.snapshotSource = incoming.snapshotSource;
+    }
+  }
+
+  function compareEvents(a, b) {
+    if (strictlyAfterEvent(a, b)) return 1;
+    if (strictlyAfterEvent(b, a)) return -1;
+    return String(a.eventId).localeCompare(String(b.eventId));
+  }
+
+  function eventSummary(event) {
+    if (!event) return null;
+    return {
+      eventId: event.eventId,
+      source: event.source,
+      correct: event.correct,
+      timeKind: event.timeKind || 'none',
+      occurredAt: event.occurredAt,
+      eventDate: event.eventDate || '',
+      questionId: event.questionId,
+      noteId: event.noteId,
+      field: event.field,
+      selectedKey: event.selectedKey,
+      selectedText: event.selectedText,
+      answerKey: event.answerKey,
+      answerText: event.answerText,
+      explanation: event.explanation
+    };
+  }
+
+  function addSource(entry, source) {
+    if (source && entry.sources.indexOf(source) < 0) entry.sources.push(source);
+  }
+
+  function addPendingReason(entry, reason) {
+    if (reason && entry.pendingReasons.indexOf(reason) < 0) entry.pendingReasons.push(reason);
+  }
+
+  function isReliableEvent(event) {
+    return event.reliable === true;
+  }
+
+  /*
+   * lastWrongAt / lastCorrectAt 字段语义：
+   * - lastWrongAt：答错事件集合中，能够确定为最新答错事件的精确时间。
+   * - lastCorrectAt：答对事件集合中，能够确定为最新答对事件的精确时间。
+   * 两个字段分别在各自结果类别内部计算，不代表整条错题记录的最终答题时间，
+   * 也不代表当前最终答题状态的确定时间。若可能最新的同类事件无法确定为同一精确时间，
+   * 对应字段必须为空字符串。错题状态及核验情况由 status、statusCertain、
+   * pendingVerification、pendingReasons 表达。
+   */
+  function latestForResult(entryEvents, correct) {
+    const resultEvents = entryEvents.filter(function (event) { return event.correct === correct; });
+    if (!resultEvents.length) return { at: '', event: null };
+    const candidates = possibleLatest(resultEvents);
+    if (candidates.length && candidates.every(function (event) {
+      return event.timeKind === 'exact' && event.timeStartMs === candidates[0].timeStartMs;
+    })) {
+      return { at: candidates[0].occurredAt, event: candidates[0] };
+    }
+    return { at: '', event: resultEvents.length === 1 ? resultEvents[0] : null };
+  }
+
+  function evaluateState(entryEvents) {
+    const candidates = possibleLatest(entryEvents);
+    const results = [];
+    candidates.forEach(function (event) {
+      if (results.indexOf(event.correct) < 0) results.push(event.correct);
+    });
+    const overlapGroup = entryEvents.filter(function (event) {
+      return event.fromDaily || (event.fromRecord && (event.legacyRecord || event.source === SOURCES.UNKNOWN));
+    });
+    const hasDaily = entryEvents.some(function (event) { return event.fromDaily; });
+    const hasLegacyRecord = entryEvents.some(function (event) {
+      return event.fromRecord && (event.legacyRecord || event.source === SOURCES.UNKNOWN);
+    });
+    const overlapHasConflict = hasDaily && hasLegacyRecord &&
+      overlapGroup.some(function (event) { return event.correct === false; }) &&
+      overlapGroup.some(function (event) { return event.correct === true; });
+    const overlapResolvedByReliable = !overlapHasConflict || entryEvents.some(function (event) {
+      if (!isReliableEvent(event) || event.timeKind === 'none') return false;
+      return overlapGroup.every(function (other) {
+        return other === event || strictlyAfterEvent(event, other);
+      });
+    });
+    const overlapAffectsState = overlapHasConflict && !overlapResolvedByReliable;
+    const stateCertain = results.length === 1 && !overlapAffectsState && !entryEvents.some(function (event) {
+      return event.correctConflict === true;
+    });
+    return {
+      certain: stateCertain,
+      result: stateCertain ? results[0] : null,
+      candidates: candidates,
+      overlapAffectsState: overlapAffectsState
+    };
+  }
+
+  function build() {
+    const events = {};
+    const unidentified = [];
+    let order = 0;
+
+    function addEvent(event) {
+      let key = event.eventId;
+      const existing = events[key];
+      if (existing && existing.questionId !== event.questionId) {
+        let suffix = 2;
+        while (events[key + '#conflict' + suffix]) suffix += 1;
+        event.eventId = key + '#conflict' + suffix;
+        event.correctConflict = true;
+        key = event.eventId;
+      }
+      if (!events[key]) events[key] = event;
+      else mergeEvent(events[key], event);
+    }
+
+    listRecords().forEach(function (record, index) {
+      order += 1;
+      if (!record || typeof record !== 'object') return;
+      const built = eventFromRecord(record, index, order);
+      if (built.unidentified) unidentified.push(built.unidentified);
+      else addEvent(built.event);
+    });
+
+    const dailyRecords = listDailyQuizRecords();
+    Object.keys(dailyRecords).sort().forEach(function (date) {
+      const dailyRecord = dailyRecords[date];
+      if (!dailyRecord || typeof dailyRecord !== 'object') return;
+      const answers = dailyRecord.answers && typeof dailyRecord.answers === 'object' ? dailyRecord.answers : {};
+      Object.keys(answers).forEach(function (answerKey) {
+        order += 1;
+        const built = eventFromDailyAnswer(date, dailyRecord, answerKey, answers[answerKey], order);
+        if (built.unidentified) unidentified.push(built.unidentified);
+        else addEvent(built.event);
+      });
+    });
+
+    const retrySessions = WrongRetry.listSessions().slice().sort(function (a, b) {
+      const at = text(a.startedAt);
+      const bt = text(b.startedAt);
+      if (at !== bt) return at < bt ? -1 : 1;
+      return text(a.id).localeCompare(text(b.id));
+    });
+    retrySessions.forEach(function (session) {
+      (session.items || []).forEach(function (item) {
+        if (!item || !item.answer) return;
+        order += 1;
+        const built = eventFromWrongRetryAnswer(session, item, order);
+        if (built.unidentified) unidentified.push(built.unidentified);
+        else addEvent(built.event);
+      });
+    });
+
+    const grouped = {};
+    Object.keys(events).forEach(function (key) {
+      const event = events[key];
+      if (!grouped[event.questionId]) grouped[event.questionId] = [];
+      grouped[event.questionId].push(event);
+    });
+
+    const entries = {};
+    Object.keys(grouped).forEach(function (questionId) {
+      const entryEvents = grouped[questionId].slice().sort(compareEvents);
+      const hasWrong = entryEvents.some(function (event) { return event.correct === false; });
+      if (!hasWrong) return;
+      const entry = {
+        questionId: questionId,
+        noteId: '',
+        noteIdOriginal: '',
+        field: '',
+        sources: [],
+        wrongCount: 0,
+        lastWrongAt: '',
+        lastCorrectAt: '',
+        status: STATUS.UNRESOLVED,
+        statusCertain: true,
+        pendingVerification: false,
+        pendingReasons: [],
+        eventIds: [],
+        eventCount: entryEvents.length,
+        lastWrong: null,
+        lastCorrect: null,
+        question: null,
+        questionSource: ''
+      };
+      const noteIds = {};
+      const fields = {};
+      let lastWrongEvent = null;
+      let lastCorrectEvent = null;
+      let latestSnapshot = null;
+      let latestSnapshotSource = '';
+      let resolvedNoteId = '';
+      let resolvedNoteIdOriginal = '';
+      let resolvedField = '';
+      let hasLegacyRecord = false;
+      let hasUnknownSource = false;
+      let hasDaily = false;
+      let hasNoteIdRemapPending = false;
+      let hasMappedNoteId = false;
+      let hasConflict = false;
+
+      entryEvents.forEach(function (event) {
+        addSource(entry, event.source);
+        if (event.correct === false) entry.wrongCount += 1;
+        if (event.snapshot) {
+          latestSnapshot = event.snapshot;
+          latestSnapshotSource = event.snapshotSource;
+        }
+        if (event.noteId) {
+          noteIds[event.noteId] = true;
+          resolvedNoteId = event.noteId;
+        }
+        if (event.noteIdOriginal) resolvedNoteIdOriginal = event.noteIdOriginal;
+        if (event.field) {
+          fields[event.field] = true;
+          resolvedField = event.field;
+        }
+        if (event.fromDaily) hasDaily = true;
+        if (event.legacyRecord) hasLegacyRecord = true;
+        if (event.source === SOURCES.UNKNOWN) hasUnknownSource = true;
+        if (event.noteIdRemapPending) hasNoteIdRemapPending = true;
+        if (event.noteIdRemapped) hasMappedNoteId = true;
+        if (event.correctConflict || event.sourceConflict) hasConflict = true;
+      });
+
+      const state = evaluateState(entryEvents);
+      const latestWrong = latestForResult(entryEvents, false);
+      const latestCorrect = latestForResult(entryEvents, true);
+      lastWrongEvent = latestWrong.event;
+      lastCorrectEvent = latestCorrect.event;
+      // 仅写入各自结果类别内可确定的最新精确事件时间，不表示最终答题状态。
+      entry.lastWrongAt = lastWrongEvent ? lastWrongEvent.occurredAt || '' : '';
+      entry.lastCorrectAt = lastCorrectEvent ? lastCorrectEvent.occurredAt || '' : '';
+      entry.statusCertain = state.certain === true;
+      entry.status = state.certain && state.result === true ? STATUS.RESOLVED : STATUS.UNRESOLVED;
+      entry.lastWrong = eventSummary(lastWrongEvent);
+      entry.lastCorrect = eventSummary(lastCorrectEvent);
+      entry.eventIds = entryEvents.map(function (event) { return event.eventId; });
+
+      const noteIdKeys = Object.keys(noteIds);
+      const fieldKeys = Object.keys(fields);
+      entry.noteId = resolvedNoteId;
+      entry.noteIdOriginal = resolvedNoteIdOriginal;
+      entry.field = resolvedField;
+      if (noteIdKeys.length > 1) entry.pendingReasons.push('noteId-conflict');
+      if (fieldKeys.length > 1) entry.pendingReasons.push('field-conflict');
+      if (hasDaily && (hasLegacyRecord || hasUnknownSource)) entry.pendingReasons.push('legacy-record-daily-overlap');
+      if (hasNoteIdRemapPending) entry.pendingReasons.push('noteId-remap-pending');
+      if (hasConflict) entry.pendingReasons.push('event-conflict');
+      entryEvents.forEach(function (event) {
+        if (event.timeKind === 'none') addPendingReason(entry, 'answer-time-missing');
+        if (event.timeKind === 'date') addPendingReason(entry, 'answer-time-date-only');
+      });
+      if (!state.certain) {
+        const candidateResults = [];
+        state.candidates.forEach(function (event) {
+          if (candidateResults.indexOf(event.correct) < 0) candidateResults.push(event.correct);
+        });
+        const missingCandidates = state.candidates.filter(function (event) { return event.timeKind === 'none'; });
+        const dateCandidates = state.candidates.filter(function (event) { return event.timeKind === 'date'; });
+        if (candidateResults.length > 1 && missingCandidates.length) addPendingReason(entry, 'answer-time-missing');
+        if (candidateResults.length > 1 && dateCandidates.length) addPendingReason(entry, 'answer-time-date-only');
+        if (candidateResults.length > 1 && state.candidates.length &&
+          state.candidates.every(function (event) { return event.timeKind === 'exact'; })) {
+          addPendingReason(entry, 'answer-time-tied');
+        }
+        if (state.overlapAffectsState) addPendingReason(entry, 'legacy-record-daily-answer-conflict');
+        if (!entry.pendingReasons.some(function (reason) {
+          return reason === 'answer-time-missing' || reason === 'answer-time-date-only' || reason === 'answer-time-tied' ||
+            reason === 'legacy-record-daily-answer-conflict' || reason === 'event-conflict';
+        })) {
+          addPendingReason(entry, 'answer-state-uncertain');
+        }
+      }
+
+      entry.question = latestSnapshot;
+      entry.questionSource = latestSnapshot ? latestSnapshotSource : '';
+      if (!entry.question) {
+        const current = currentQuestionFor(questionId, entry.noteId);
+        if (current) {
+          entry.question = current;
+          entry.questionSource = 'current';
+        }
+      }
+      if (hasMappedNoteId && !latestSnapshot && entry.questionSource !== 'current') {
+        addPendingReason(entry, 'questionId-noteId-mismatch');
+      }
+      entry.pendingVerification = entry.pendingReasons.length > 0 || !state.certain;
+      entries[questionId] = entry;
+    });
+
+    return {
+      version: VERSION,
+      entries: entries,
+      unidentified: unidentified
+    };
+  }
+
+  function compareEntries(a, b) {
+    const aw = trustedTime(a.lastWrongAt);
+    const bw = trustedTime(b.lastWrongAt);
+    const at = aw ? Date.parse(aw) : NaN;
+    const bt = bw ? Date.parse(bw) : NaN;
+    if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return at < bt ? 1 : -1;
+    if (Number.isFinite(at) !== Number.isFinite(bt)) return Number.isFinite(at) ? -1 : 1;
+    return a.questionId.localeCompare(b.questionId);
+  }
+
+  function listEntries() {
+    const built = build();
+    return Object.keys(built.entries).map(function (key) { return built.entries[key]; }).sort(compareEntries);
+  }
+
+  function unresolvedEntries() {
+    return listEntries().filter(function (entry) { return entry.status === STATUS.UNRESOLVED; });
+  }
+
+  function getEntry(questionId) {
+    const built = build();
+    return built.entries[text(questionId)] || null;
+  }
+
+  return {
+    VERSION: VERSION,
+    SOURCES: SOURCES,
+    STATUS: STATUS,
+    sourceForMode: sourceForMode,
+    build: build,
+    listEntries: listEntries,
+    unresolvedEntries: unresolvedEntries,
+    getEntry: getEntry
+  };
+})();
 
 // 清空本地数据
 function resetAll() {
   DB.save(DB.blank());
   try { localStorage.setItem(DAILY_QUIZ_STORAGE_KEY, '{}'); } catch (e) {}
+  try { localStorage.setItem(WRONG_RETRY_STORAGE_KEY, JSON.stringify(WrongRetry.blankStore())); } catch (e) {}
 }

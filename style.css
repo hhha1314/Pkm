@@ -3137,17 +3137,17 @@ textarea {
 }
 
 /* ==== pages/review-answer/review-answer.wxss (#view-answer) ==== */
-#view-answer .answer-page {
+#view-answer .answer-page, #view-wrong-retry .answer-page {
   padding-top: 5px;
 }
-#view-answer .answer-head {
+#view-answer .answer-head, #view-wrong-retry .answer-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 4px 2px 0;
 }
-#view-answer .answer-head__domain {
+#view-answer .answer-head__domain, #view-wrong-retry .answer-head__domain {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -3158,17 +3158,17 @@ textarea {
   font-size: 11px;
   font-weight: 600;
 }
-#view-answer .answer-head__dot {
+#view-answer .answer-head__dot, #view-wrong-retry .answer-head__dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
 }
-#view-answer .answer-head__progress {
+#view-answer .answer-head__progress, #view-wrong-retry .answer-head__progress {
   font-size: 11px;
   color: #8a94a6;
   font-variant-numeric: tabular-nums;
 }
-#view-answer .answer-card {
+#view-answer .answer-card, #view-wrong-retry .answer-card {
   margin-top: 9px;
   padding: 14px;
   border-radius: 14px;
@@ -3176,7 +3176,7 @@ textarea {
   border: 0.5px solid #edf1f8;
   box-shadow: 0 6px 16px rgba(23, 43, 77, 0.06);
 }
-#view-answer .answer-card__tag {
+#view-answer .answer-card__tag, #view-wrong-retry .answer-card__tag {
   display: inline-block;
   padding: 2.5px 7px;
   border-radius: 499.5px;
@@ -3184,20 +3184,20 @@ textarea {
   color: #6b7890;
   font-size: 10px;
 }
-#view-answer .answer-card__stem {
+#view-answer .answer-card__stem, #view-wrong-retry .answer-card__stem {
   margin-top: 8px;
   font-size: 17px;
   font-weight: 800;
   line-height: 1.5;
   color: #1f2a3d;
 }
-#view-answer .answer-options {
+#view-answer .answer-options, #view-wrong-retry .answer-options {
   display: flex;
   flex-direction: column;
   gap: 7px;
   margin-top: 13px;
 }
-#view-answer .answer-option {
+#view-answer .answer-option, #view-wrong-retry .answer-option {
   display: flex;
   align-items: flex-start;
   gap: 7px;
@@ -3206,22 +3206,22 @@ textarea {
   background: #f8fafd;
   border: 1px solid #edf1f8;
 }
-#view-answer .answer-option.is-selected {
+#view-answer .answer-option.is-selected, #view-wrong-retry .answer-option.is-selected {
   background: #eaf2ff;
   border-color: #2563eb;
 }
-#view-answer .answer-option.is-correct {
+#view-answer .answer-option.is-correct, #view-wrong-retry .answer-option.is-correct {
   background: #e8f8f1;
   border-color: #0e9f6e;
 }
-#view-answer .answer-option.is-wrong {
+#view-answer .answer-option.is-wrong, #view-wrong-retry .answer-option.is-wrong {
   background: #fdecec;
   border-color: #ef4444;
 }
-#view-answer .answer-option.is-locked {
+#view-answer .answer-option.is-locked, #view-wrong-retry .answer-option.is-locked {
   opacity: 0.92;
 }
-#view-answer .answer-option__key {
+#view-answer .answer-option__key, #view-wrong-retry .answer-option__key {
   flex-shrink: 0;
   width: 22px;
   height: 22px;
@@ -3233,86 +3233,86 @@ textarea {
   line-height: 22px;
   text-align: center;
 }
-#view-answer .answer-option__text {
+#view-answer .answer-option__text, #view-wrong-retry .answer-option__text {
   flex: 1;
   min-width: 0;
   font-size: 14px;
   line-height: 1.55;
   color: #334155;
 }
-#view-answer .answer-submit {
+#view-answer .answer-submit, #view-wrong-retry .answer-submit {
   margin-top: 13px;
 }
-#view-answer .answer-hint {
+#view-answer .answer-hint, #view-wrong-retry .answer-hint {
   margin-top: 12px;
   text-align: center;
   font-size: 11.5px;
   color: #8a94a6;
 }
-#view-answer .answer-error {
+#view-answer .answer-error, #view-wrong-retry .answer-error {
   margin-top: 12px;
   padding: 11px;
   border-radius: 10px;
   background: #fff8f8;
   border: 0.5px solid #f6c5c5;
 }
-#view-answer .answer-error__title {
+#view-answer .answer-error__title, #view-wrong-retry .answer-error__title {
   font-size: 13px;
   font-weight: 700;
   color: #b91c1c;
 }
-#view-answer .answer-error__desc {
+#view-answer .answer-error__desc, #view-wrong-retry .answer-error__desc {
   margin-top: 4px;
   font-size: 11.5px;
   line-height: 1.55;
   color: #dc2626;
 }
-#view-answer .answer-error__retry {
+#view-answer .answer-error__retry, #view-wrong-retry .answer-error__retry {
   margin-top: 9px;
 }
-#view-answer .answer-next-error {
+#view-answer .answer-next-error, #view-wrong-retry .answer-next-error {
   margin-top: 9px;
   padding: 9px;
   border-radius: 8px;
   background: #fff8e8;
   border: 0.5px solid #f6e2ad;
 }
-#view-answer .answer-next-error__text {
+#view-answer .answer-next-error__text, #view-wrong-retry .answer-next-error__text {
   font-size: 11.5px;
   color: #805b00;
 }
-#view-answer .answer-next-error__btn {
+#view-answer .answer-next-error__btn, #view-wrong-retry .answer-next-error__btn {
   margin-top: 7px;
 }
-#view-answer .answer-auto-next {
+#view-answer .answer-auto-next, #view-wrong-retry .answer-auto-next {
   margin-top: 9px;
   font-size: 11.5px;
   color: #8a94a6;
 }
-#view-answer .answer-next-btn {
+#view-answer .answer-next-btn, #view-wrong-retry .answer-next-btn {
   margin-top: 10px;
 }
-#view-answer .answer-result {
+#view-answer .answer-result, #view-wrong-retry .answer-result {
   margin-top: 10px;
   padding: 13px;
   border-radius: 13px;
   background: #ffffff;
   border: 1px solid #edf1f8;
 }
-#view-answer .answer-result.is-correct {
+#view-answer .answer-result.is-correct, #view-wrong-retry .answer-result.is-correct {
   border-color: #b7e8d3;
   background: #f6fdf9;
 }
-#view-answer .answer-result.is-wrong {
+#view-answer .answer-result.is-wrong, #view-wrong-retry .answer-result.is-wrong {
   border-color: #f6c5c5;
   background: #fff8f8;
 }
-#view-answer .answer-result__top {
+#view-answer .answer-result__top, #view-wrong-retry .answer-result__top {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-#view-answer .answer-result__icon {
+#view-answer .answer-result__icon, #view-wrong-retry .answer-result__icon {
   width: 30px;
   height: 30px;
   flex-shrink: 0;
@@ -3324,41 +3324,41 @@ textarea {
   text-align: center;
   font-weight: 800;
 }
-#view-answer .answer-result.is-wrong .answer-result__icon {
+#view-answer .answer-result.is-wrong .answer-result__icon, #view-wrong-retry .answer-result.is-wrong .answer-result__icon {
   background: #fdecec;
   color: #ef4444;
 }
-#view-answer .answer-result__title {
+#view-answer .answer-result__title, #view-wrong-retry .answer-result__title {
   font-size: 15px;
   font-weight: 800;
   color: #1f2a3d;
 }
-#view-answer .answer-result__sub {
+#view-answer .answer-result__sub, #view-wrong-retry .answer-result__sub {
   margin-top: 1px;
   font-size: 10.5px;
   color: #8a94a6;
 }
-#view-answer .answer-result__row {
+#view-answer .answer-result__row, #view-wrong-retry .answer-result__row {
   display: flex;
   gap: 8px;
   margin-top: 9px;
   font-size: 12.5px;
   line-height: 1.5;
 }
-#view-answer .answer-result__label {
+#view-answer .answer-result__label, #view-wrong-retry .answer-result__label {
   flex-shrink: 0;
   color: #8a94a6;
 }
-#view-answer .answer-result__value {
+#view-answer .answer-result__value, #view-wrong-retry .answer-result__value {
   flex: 1;
   min-width: 0;
   color: #1f2a3d;
   font-weight: 600;
 }
-#view-answer .answer-result__value--wrong {
+#view-answer .answer-result__value--wrong, #view-wrong-retry .answer-result__value--wrong {
   color: #ef4444;
 }
-#view-answer .answer-result__explain {
+#view-answer .answer-result__explain, #view-wrong-retry .answer-result__explain {
   margin-top: 9px;
   padding: 9px;
   border-radius: 8px;
@@ -3368,7 +3368,7 @@ textarea {
   color: #45536a;
   white-space: pre-wrap;
 }
-#view-answer .answer-result__meta {
+#view-answer .answer-result__meta, #view-wrong-retry .answer-result__meta {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -3376,15 +3376,15 @@ textarea {
   font-size: 11px;
   color: #8a94a6;
 }
-#view-answer .answer-back {
+#view-answer .answer-back, #view-wrong-retry .answer-back {
   margin-top: 12px;
 }
-#view-answer .answer-complete {
+#view-answer .answer-complete, #view-wrong-retry .answer-complete {
   margin-top: 14px;
   padding: 28px 16px 18px;
   text-align: center;
 }
-#view-answer .answer-complete__badge {
+#view-answer .answer-complete__badge, #view-wrong-retry .answer-complete__badge {
   width: 48px;
   height: 48px;
   margin: 0 auto;
@@ -3395,18 +3395,18 @@ textarea {
   font-weight: 800;
   line-height: 48px;
 }
-#view-answer .answer-complete__title {
+#view-answer .answer-complete__title, #view-wrong-retry .answer-complete__title {
   margin-top: 11px;
   font-size: 18px;
   font-weight: 800;
   color: #1f2a3d;
 }
-#view-answer .answer-complete__desc {
+#view-answer .answer-complete__desc, #view-wrong-retry .answer-complete__desc {
   margin-top: 4px;
   font-size: 12px;
   color: #8a94a6;
 }
-#view-answer .answer-complete__stats {
+#view-answer .answer-complete__stats, #view-wrong-retry .answer-complete__stats {
   display: flex;
   justify-content: space-around;
   margin-top: 17px;
@@ -3414,29 +3414,29 @@ textarea {
   border-radius: 11px;
   background: #f8fafd;
 }
-#view-answer .answer-complete__num {
+#view-answer .answer-complete__num, #view-wrong-retry .answer-complete__num {
   font-size: 19px;
   font-weight: 800;
   color: #1f2a3d;
 }
-#view-answer .answer-complete__label {
+#view-answer .answer-complete__label, #view-wrong-retry .answer-complete__label {
   margin-top: 2px;
   font-size: 11px;
   color: #8a94a6;
 }
-#view-answer .answer-complete__daily {
+#view-answer .answer-complete__daily, #view-wrong-retry .answer-complete__daily {
   margin-top: 11px;
   font-size: 11.5px;
   color: #6b7890;
 }
-#view-answer .answer-complete__back {
+#view-answer .answer-complete__back, #view-wrong-retry .answer-complete__back {
   margin-top: 16px;
 }
-#view-answer .answer-review {
+#view-answer .answer-review, #view-wrong-retry .answer-review {
   margin-top: 13px;
   text-align: left;
 }
-#view-answer .answer-review__toggle {
+#view-answer .answer-review__toggle, #view-wrong-retry .answer-review__toggle {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3449,44 +3449,44 @@ textarea {
   font-weight: 600;
   color: #2563eb;
 }
-#view-answer .answer-review__arrow {
+#view-answer .answer-review__arrow, #view-wrong-retry .answer-review__arrow {
   font-size: 11px;
   color: #8a94a6;
 }
-#view-answer .answer-review__list {
+#view-answer .answer-review__list, #view-wrong-retry .answer-review__list {
   margin-top: 8px;
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
-#view-answer .answer-review__item {
+#view-answer .answer-review__item, #view-wrong-retry .answer-review__item {
   padding: 9px;
   border-radius: 8px;
   background: #f7f9fd;
   border: 0.5px solid #edf1f8;
   text-align: left;
 }
-#view-answer .answer-review__item.is-correct {
+#view-answer .answer-review__item.is-correct, #view-wrong-retry .answer-review__item.is-correct {
   border-color: #b7e8d3;
   background: #f6fdf9;
 }
-#view-answer .answer-review__item.is-wrong {
+#view-answer .answer-review__item.is-wrong, #view-wrong-retry .answer-review__item.is-wrong {
   border-color: #f6c5c5;
   background: #fff8f8;
 }
-#view-answer .answer-review__stem {
+#view-answer .answer-review__stem, #view-wrong-retry .answer-review__stem {
   font-size: 12.5px;
   font-weight: 700;
   line-height: 1.5;
   color: #1f2a3d;
 }
-#view-answer .answer-review__row {
+#view-answer .answer-review__row, #view-wrong-retry .answer-review__row {
   margin-top: 3px;
   font-size: 11px;
   line-height: 1.5;
   color: #45536a;
 }
-#view-answer .answer-review__explain {
+#view-answer .answer-review__explain, #view-wrong-retry .answer-review__explain {
   margin-top: 4px;
   padding: 6px;
   border-radius: 6px;
@@ -5319,4 +5319,335 @@ img { max-width: 100%; }
   font-weight: 600;
   line-height: 1.2;
   box-shadow: 0 4px 12px rgba(30, 58, 138, 0.04);
+}
+
+/* 第四期 4C：错题状态筛选、卡片详情与异常历史 */
+#view-review .wrong-status-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 10px 0;
+}
+#view-review .wrong-status-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 13px;
+  border: 1px solid #e4eaf3;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #66758c;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+#view-review .wrong-status-btn.is-active {
+  border-color: #bfd3ff;
+  background: #edf4ff;
+  color: #2457c5;
+}
+#view-review .wrong-status-btn__count {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #eef2f8;
+  color: #66758c;
+  font-size: 11px;
+  text-align: center;
+}
+#view-review .wrong-status-btn.is-active .wrong-status-btn__count {
+  background: #dbe8ff;
+  color: #2457c5;
+}
+#view-review .wrong-list-summary {
+  margin: 0 0 9px;
+  color: #7b8799;
+  font-size: 12px;
+  line-height: 1.5;
+}
+#view-review .wrong-card {
+  min-width: 0;
+  margin-top: 9px;
+  overflow: hidden;
+  border: 0.5px solid #e6ecf5;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 4px 14px rgba(30, 58, 138, 0.04);
+}
+#view-review .wrong-card.is-open {
+  border-color: #cfe0ff;
+  background: #fbfdff;
+}
+#view-review .wrong-card__summary {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 13px 14px 10px;
+  color: #1f2a3d;
+  text-align: left;
+  line-height: 1.5;
+}
+#view-review .wrong-card__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+#view-review .wrong-card__status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+#view-review .wrong-card__status.is-unresolved {
+  background: #fff1e6;
+  color: #b45309;
+}
+#view-review .wrong-card__status.is-resolved {
+  background: #e7f8ef;
+  color: #16834c;
+}
+#view-review .wrong-card__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #fff5db;
+  color: #95600a;
+  font-size: 10px;
+  font-weight: 700;
+}
+#view-review .wrong-card__wrong {
+  margin-left: auto;
+  color: #9aa6b8;
+  font-size: 10px;
+}
+#view-review .wrong-card__stem {
+  display: block;
+  margin-top: 8px;
+  color: #1f2a3d;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-card__meta {
+  display: block;
+  margin-top: 4px;
+  color: #8b96a8;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-card__foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 9px;
+  color: #98a4b5;
+  font-size: 11px;
+}
+#view-review .wrong-card__detail {
+  padding: 0 14px 4px;
+  border-top: 0.5px solid #edf1f7;
+}
+#view-review .wrong-detail {
+  min-width: 0;
+}
+#view-review .wrong-detail__section {
+  padding: 12px 0;
+  border-bottom: 0.5px solid #edf1f7;
+}
+#view-review .wrong-detail__stem {
+  color: #1f2a3d;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-detail__options {
+  margin-top: 8px;
+}
+#view-review .wrong-detail__answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #eef8f2;
+  color: #28704d;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-detail__answer strong {
+  font-weight: 700;
+}
+#view-review .wrong-detail__explain {
+  margin-top: 8px;
+  color: #7b8799;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-detail__rows {
+  padding: 3px 0;
+}
+#view-review .wrong-detail__row {
+  display: grid;
+  grid-template-columns: minmax(96px, 0.42fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+#view-review .wrong-detail__label {
+  color: #8b96a8;
+}
+#view-review .wrong-detail__value {
+  min-width: 0;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-detail__messages {
+  padding: 4px 0 10px;
+}
+#view-review .wrong-detail__warning,
+#view-review .wrong-detail__note {
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-detail__warning {
+  margin-bottom: 7px;
+}
+#view-review .wrong-detail__warning.is-uncertain {
+  background: #fff5db;
+  color: #8a5807;
+}
+#view-review .wrong-detail__warning.is-pending {
+  background: #fff7ed;
+  color: #9a4b09;
+}
+#view-review .wrong-detail__note {
+  background: #f4f7fb;
+  color: #718096;
+}
+#view-review .wrong-detail__reasons {
+  margin: 0 0 8px 18px;
+  padding: 0;
+  color: #8a5807;
+  font-size: 12px;
+  line-height: 1.55;
+}
+#view-review .wrong-card__actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 14px 13px;
+}
+#view-review .wrong-retry-btn {
+  min-height: 36px;
+  padding: 7px 15px;
+  border-radius: 10px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+#view-review .wrong-history {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid #e9edf4;
+  border-radius: 12px;
+  background: #fbfcfe;
+}
+#view-review .wrong-history__title {
+  color: #3c4a60;
+  font-size: 13px;
+  font-weight: 700;
+}
+#view-review .wrong-history__desc,
+#view-review .wrong-history__item-meta,
+#view-review .wrong-history__note {
+  margin-top: 4px;
+  color: #7b8799;
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-history__item {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 0.5px solid #e9edf4;
+}
+#view-review .wrong-history__item-title {
+  color: #3c4a60;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-history__note {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #fff7ed;
+  color: #9a4b09;
+}
+#view-review .wrong-anomaly {
+  margin-top: 9px;
+  padding: 10px;
+  border: 0.5px solid #f0dfc2;
+  border-radius: 10px;
+  background: #fffbf4;
+}
+#view-review .wrong-anomaly__title {
+  color: #8a5807;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-anomaly__meta,
+#view-review .wrong-anomaly__reasons,
+#view-review .wrong-anomaly__hint {
+  margin-top: 4px;
+  color: #8b7653;
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#view-review .wrong-anomaly__hint {
+  color: #9aa6b8;
+}
+#view-review .wrong-status-btn:focus-visible,
+#view-review .wrong-card__summary:focus-visible,
+#view-review .wrong-retry-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+@media (max-width: 360px) {
+  #view-review .wrong-status-btn {
+    flex: 1 1 120px;
+  }
+  #view-review .wrong-detail__row {
+    grid-template-columns: minmax(82px, 0.46fr) minmax(0, 1fr);
+  }
+  #view-review .wrong-card__actions {
+    justify-content: stretch;
+  }
+  #view-review .wrong-retry-btn {
+    width: 100%;
+  }
 }
