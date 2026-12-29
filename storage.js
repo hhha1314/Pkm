@@ -534,6 +534,20 @@ function saveDailyQuizRecord(record) {
   return record;
 }
 
+function saveDailyQuizRecords(records) {
+  const clean = {};
+  Object.keys(records || {}).forEach(function (date) {
+    const record = records[date];
+    if (record && typeof record === 'object' && !Array.isArray(record)) clean[date] = record;
+  });
+  try {
+    localStorage.setItem(DAILY_QUIZ_STORAGE_KEY, JSON.stringify(clean));
+  } catch (e) {
+    console.error('[pkm-web] daily quiz save failed', e);
+  }
+  return clean;
+}
+
 // ---------- 设置 ----------
 function getSettings() {
   return DB.load().settings;
@@ -549,6 +563,7 @@ function saveSettings(patch) {
 function exportJSON() {
   const db = DB.load();
   const relations = collectRelationsForExport(db);
+  const dailyQuizRecords = loadDailyQuizRecords();
   return JSON.stringify({
     format: 'pkm-backup',
     version: 1,
@@ -560,7 +575,8 @@ function exportJSON() {
       briefReviewRecords: db.briefRecords.length,
       qaRecords: db.qaRecords.length,
       relations: relations.length,
-      learningRecords: db.learning.length
+      learningRecords: db.learning.length,
+      dailyQuizDays: Object.keys(dailyQuizRecords).length
     },
     data: {
       notes: db.notes.map(cleanForExport),
@@ -572,7 +588,8 @@ function exportJSON() {
     },
     web: {
       settings: db.settings,
-      dailyTask: db.dailyTask
+      dailyTask: db.dailyTask,
+      dailyQuizRecords: dailyQuizRecords
     }
   }, null, 2);
 }
@@ -741,6 +758,7 @@ function collectImportPayload(parsed) {
   const learning = [];
   let settings = null;
   let dailyTask = null;
+  let dailyQuizRecords = null;
 
   function addNote(raw) { if (isPlainObject(raw)) notes.push(raw); }
   function addBrief(raw) { if (isPlainObject(raw)) briefRecords.push(raw); }
@@ -759,7 +777,10 @@ function collectImportPayload(parsed) {
     if (isPlainObject(obj.web)) {
       if (obj.web.settings) settings = obj.web.settings;
       if (obj.web.dailyTask) dailyTask = obj.web.dailyTask;
+      if (isPlainObject(obj.web.dailyQuizRecords)) dailyQuizRecords = obj.web.dailyQuizRecords;
     }
+    if (isPlainObject(obj.dailyQuizRecords)) dailyQuizRecords = obj.dailyQuizRecords;
+    if (isPlainObject(obj.daily_quiz_records)) dailyQuizRecords = obj.daily_quiz_records;
     if (Array.isArray(obj.notes)) obj.notes.forEach(addNote);
     if (Array.isArray(obj.review_records)) obj.review_records.forEach(addRecord);
     if (Array.isArray(obj.reviewRecords)) obj.reviewRecords.forEach(addRecord);
@@ -798,7 +819,7 @@ function collectImportPayload(parsed) {
       else if (looksLikeNote(parsed)) addNote(parsed);
     }
   }
-  return { notes, records, briefRecords, qaRecords, relations, learning, settings, dailyTask };
+  return { notes, records, briefRecords, qaRecords, relations, learning, settings, dailyTask, dailyQuizRecords };
 }
 
 // 导入：兼容「网页版导出」与「微信小程序备份」（data.notes / data.review_records）
@@ -963,13 +984,19 @@ function importJSON(text) {
   if (collected.dailyTask) db.dailyTask = collected.dailyTask;
   db.seeded = true;
   DB.save(db);
+  let dailyQuizDays = 0;
+  if (collected.dailyQuizRecords) {
+    const savedDailyQuiz = saveDailyQuizRecords(collected.dailyQuizRecords);
+    dailyQuizDays = Object.keys(savedDailyQuiz).length;
+  }
   return {
     notes: db.notes.length,
     records: db.records.length,
     briefRecords: db.briefRecords.length,
     qaRecords: db.qaRecords.length,
     relations: db.relations.length,
-    learning: db.learning.length
+    learning: db.learning.length,
+    dailyQuizRecords: dailyQuizDays
   };
 }
 

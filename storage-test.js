@@ -39,10 +39,41 @@ const r = importJSON(json);
 ck('导入恢复 1 笔记 1 记录', r.notes === 1 && r.records === 1);
 ck('导入后 title 正确', getNote(id).title === '测试知识');
 
+// ---------- dailyQuizRecords 导出/导入 ----------
+saveDailyQuizRecord({
+  date: '2026-12-29',
+  questionIds: ['q_daily_demo'],
+  questions: [{ id: 'q_daily_demo', noteId: id, stem: '每日练习测试题' }],
+  answers: { q_daily_demo: { correct: false } },
+  completedCount: 1,
+  correctCount: 0,
+  wrongCount: 1,
+  accuracy: 0,
+  status: 'in_progress'
+});
+const dailyJson = exportJSON();
+const dailyParsed = JSON.parse(dailyJson);
+ck('导出包含 dailyQuizRecords', dailyParsed.web.dailyQuizRecords &&
+  dailyParsed.web.dailyQuizRecords['2026-12-29'].questionIds[0] === 'q_daily_demo');
+ck('导出摘要包含每日选择题天数', dailyParsed.summary.dailyQuizDays === 1);
+resetAll();
+ck('重置后 dailyQuizRecords 为空', Object.keys(listDailyQuizRecords()).length === 0);
+const dailyRestored = importJSON(dailyJson);
+ck('导入恢复 dailyQuizRecords', getDailyQuizRecord('2026-12-29') &&
+  getDailyQuizRecord('2026-12-29').answers.q_daily_demo.correct === false &&
+  dailyRestored.dailyQuizRecords === 1);
+
 // ---------- 旧微信小程序备份格式（_id） ----------
 const legacy = JSON.stringify({ format: 'pkm-backup', data: { notes: [{ _id: 'legacy1', title: '旧数据', categoryId: 'economy', sourceText: '毛利率', reviewStatus: 'mastered', reviewDate: '2026-12-01' }], review_records: [{ _id: 'lr1', noteId: 'legacy1', field: 'what', correct: true }] } });
 const r2 = importJSON(legacy);
 ck('兼容旧备份导入（_id 转 id）', r2.notes === 1 && getNote('legacy1') !== null && getNote('legacy1').reviewStatus === 'mastered');
+ck('旧备份不含每日记录时保留现有 dailyQuizRecords', getDailyQuizRecord('2026-12-29') !== null);
+const emptyDaily = importJSON(JSON.stringify({
+  format: 'pkm-backup',
+  data: { notes: [], review_records: [] },
+  web: { dailyQuizRecords: {} }
+}));
+ck('显式空 dailyQuizRecords 会清空旧每日记录', Object.keys(listDailyQuizRecords()).length === 0 && emptyDaily.dailyQuizRecords === 0);
 
 // ---------- NDJSON：每行一条笔记（数据库控制台/逐行导出） ----------
 const ndjson = [
