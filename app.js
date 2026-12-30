@@ -32,6 +32,8 @@
   };
   let timerInterval = null;
   let composing = false;
+  // 5C：推荐结果只在当前页面生命周期内缓存，浏览器刷新后重新计算。
+  let priorityRecommendationsCache = null;
 
   // ---------------- 基础工具 ----------------
   function esc(v) {
@@ -1440,6 +1442,99 @@
       '<div class="safe-spacer"></div></div></div>';
   }
 
+  // ---------------- 5C：薄弱知识优先推荐 ----------------
+  function getPriorityRecommendations() {
+    if (priorityRecommendationsCache) return priorityRecommendationsCache;
+    try {
+      const result = buildLearningPriorityRecommendations({ asOf: DB.todayKey() });
+      if (!result || !Array.isArray(result.candidates) || !result.diagnostics || typeof result.diagnostics !== 'object') {
+        priorityRecommendationsCache = { ok: false };
+      } else {
+        priorityRecommendationsCache = { ok: true, result: result };
+      }
+    } catch (e) {
+      priorityRecommendationsCache = { ok: false };
+    }
+    return priorityRecommendationsCache;
+  }
+
+  function priorityReasonsHTML(candidate) {
+    const reasons = candidate && Array.isArray(candidate.reasons)
+      ? candidate.reasons.filter(function (reason) { return typeof reason === 'string' && reason.trim(); })
+      : [];
+    if (!reasons.length) {
+      return '<div class="learning-priority-card__fallback">推荐理由暂时不可读取</div>';
+    }
+    return '<ul class="learning-priority-card__reasons">' + reasons.map(function (reason) {
+      return '<li>' + esc(reason) + '</li>';
+    }).join('') + '</ul>';
+  }
+
+  function priorityCardHTML(candidate) {
+    if (!candidate || !candidate.noteId) return '';
+    const note = getNote(candidate.noteId);
+    if (!note || note.status === 'draft') return '';
+    const title = note.title || '未命名知识';
+    return '<article class="learning-priority-card" data-learning-priority-card data-note-id="' + esc(note.id) + '">' +
+      '<div class="learning-priority-card__title">' + esc(title) + '</div>' +
+      priorityReasonsHTML(candidate) +
+      '<div class="learning-priority-card__actions">' +
+      '<button type="button" class="ghost-btn learning-priority-card__btn" data-action="open-note" data-id="' + esc(note.id) + '">查看知识</button>' +
+      '<button type="button" class="primary-btn learning-priority-card__btn" data-action="start-priority-review" data-id="' + esc(note.id) + '">开始复习</button>' +
+      '</div></article>';
+  }
+
+  function prioritySectionHTML(notice, body) {
+    return '<section class="learning-priority card" id="learning-priority-section" aria-label="薄弱知识优先复习">' +
+      '<div class="learning-priority__head"><div>' +
+      '<div class="learning-priority__title">薄弱知识优先复习</div>' +
+      '<div class="learning-priority__sub">结合已有答题证据与复习日期</div>' +
+      '</div></div>' +
+      (notice || '') +
+      (body || '') +
+      '</section>';
+  }
+
+  function priorityReviewHTML() {
+    try {
+      const payload = getPriorityRecommendations();
+      if (!payload || !payload.ok) {
+        return prioritySectionHTML('', '<div class="learning-priority__state is-unavailable" role="status">推荐数据暂时不可用。</div>');
+      }
+      const result = payload.result;
+      const diagnostics = result.diagnostics || {};
+      if (diagnostics.notesAvailable === false) {
+        return prioritySectionHTML('', '<div class="learning-priority__state is-unavailable" role="status">知识主数据暂时不可用，未生成推荐。</div>');
+      }
+
+      let notice = '';
+      if (diagnostics.complete !== true) {
+        notice = '<div class="learning-priority__notice" role="status">部分答题来源尚未完整读取，推荐结果可能不完整。</div>';
+      }
+      const candidates = Array.isArray(result.candidates) ? result.candidates : [];
+      const top = candidates.slice(0, 3);
+      const cards = top.map(priorityCardHTML).filter(Boolean);
+      if (cards.length) {
+        const allBaseline = candidates.length > 0 && candidates.every(function (candidate) {
+          return candidate && candidate.tier === 3;
+        });
+        const context = allBaseline
+          ? '<div class="learning-priority__context" role="status">当前仅有待建立基线的知识。</div>'
+          : '';
+        return prioritySectionHTML(notice, context + '<div class="learning-priority__cards">' + cards.join('') + '</div>');
+      }
+      if (top.length) {
+        return prioritySectionHTML(notice, '<div class="learning-priority__state is-unavailable" role="status">推荐内容暂时无法读取。</div>');
+      }
+      if (diagnostics.complete === true) {
+        return prioritySectionHTML(notice, '<div class="learning-priority__state" role="status">当前没有需要优先复习的知识。</div>');
+      }
+      return prioritySectionHTML(notice, '<div class="learning-priority__state" role="status">当前没有可确认的优先推荐。</div>');
+    } catch (e) {
+      return prioritySectionHTML('', '<div class="learning-priority__state is-unavailable" role="status">推荐暂时无法生成。</div>');
+    }
+  }
+
   function renderReview() {
     const task = ensureDailyTask();
     const daily = dailyView(task);
@@ -1552,6 +1647,7 @@
       '<div class="quiz-progress"><div class="quiz-progress__bar" style="width:' + dailyPercent + '%;"></div></div>' +
       '<div class="quiz-hero__foot"><span>正确率 ' + daily.accuracy + '%</span><span>错题本 ' + wrongCount + ' 题</span>' + (daily.status === 'completed' ? '<span>今日已完成</span>' : '') + '</div>' +
       '</div>' +
+      priorityReviewHTML() +
       dailyQuizCardHTML(dailyQuizRecord) +
       doubaoCardHTML() +
       '<div class="brief-entry card" data-action="open-pending-relations">' +
@@ -1921,6 +2017,33 @@
     };
     goSub('answer', {});
   }
+  function startPriorityReview(noteId) {
+    if (!noteId) return;
+    const note = getNote(noteId);
+    if (!note) {
+      toast('知识不存在');
+      return;
+    }
+    // 复用现有正式练习题库与答题会话结构，只把题目范围限定到该知识。
+    const pool = reviewPracticePool('').filter(function (q) { return q.noteId === note.id; });
+    if (!pool.length) {
+      toast('该知识暂无可复习题目');
+      return;
+    }
+    state.answer = {
+      mode: 'practice',
+      list: shuffle(pool),
+      index: 0,
+      phase: 'answering',
+      result: null,
+      selectedKey: '',
+      selectedText: '',
+      session: { answered: 0, correct: 0, wrong: 0 },
+      reviewList: [],
+      reviewOpen: true
+    };
+    goSub('answer', {});
+  }
   function openQuiz() {
     if (!state.answer) return;
     goSub('answer', {});
@@ -2089,9 +2212,9 @@
     a.session.answered += 1;
     if (correct) a.session.correct += 1; else a.session.wrong += 1;
     a.reviewList.push({ stem: q.stem, correct: correct, selectedText: graded.selectedText, answerText: q.answerText, explanation: q.explanation || '' });
-    if (a.mode === 'today') {
-      const task = ensureDailyTask();
-      if (task.noteIds.indexOf(note.id) > -1 && !task.answers[note.id]) {
+      if (a.mode === 'today') {
+        const task = ensureDailyTask();
+        if (task.noteIds.indexOf(note.id) > -1 && !task.answers[note.id]) {
         task.answers[note.id] = {
           correct: correct, selectedKey: graded.selectedKey, selectedText: graded.selectedText,
           answerKey: q.answerKey, answerText: q.answerText, explanation: q.explanation || '',
@@ -2101,10 +2224,12 @@
         task.stats.correct = Number(task.stats.correct || 0) + (correct ? 1 : 0);
         task.stats.incorrect = Number(task.stats.incorrect || 0) + (correct ? 0 : 1);
         if (task.completedIds.length >= task.noteIds.length) task.status = 'completed';
-        saveDailyTask(task);
+          saveDailyTask(task);
+        }
       }
-    }
-    a.result = {
+      // 5C：正式答题及其数据写入已成功完成，失效本页推荐缓存；仅清空内存，不写存储。
+      priorityRecommendationsCache = null;
+      a.result = {
       correct: correct, selectedKey: graded.selectedKey, selectedText: graded.selectedText,
       answerKey: q.answerKey, answerText: q.answerText, explanation: q.explanation || '',
       rating: nextStatus, nextReviewDate: nextDate, wrongCount: wrongCount
@@ -3512,6 +3637,7 @@
         return;
       }
       case 'start-practice': startPractice(); return;
+      case 'start-priority-review': startPriorityReview(el.dataset.id); return;
       case 'start-daily-quiz': startDailyQuiz(); return;
       case 'daily-quiz-option':
         chooseDailyOption(el.dataset.key, el.dataset.text);

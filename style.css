@@ -5701,3 +5701,128 @@ img { max-width: 100%; }
     width: 100%;
   }
 }
+
+/* 第五期 5C：薄弱知识优先推荐 */
+#view-review .learning-priority {
+  margin: 10px 0 0;
+  padding: 13px 14px;
+}
+#view-review .learning-priority__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+#view-review .learning-priority__title {
+  color: #172033;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.4;
+  letter-spacing: 0.1px;
+}
+#view-review .learning-priority__sub {
+  margin-top: 2px;
+  color: #8a94a6;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+#view-review .learning-priority__notice,
+#view-review .learning-priority__context {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+#view-review .learning-priority__notice {
+  border: 0.5px solid #fed7aa;
+  color: #9a3412;
+  background: #fff7ed;
+}
+#view-review .learning-priority__context {
+  border: 0.5px solid #dbeafe;
+  color: #35598c;
+  background: #eff6ff;
+}
+#view-review .learning-priority__cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 9px;
+}
+#view-review .learning-priority-card {
+  padding: 11px 12px;
+  border: 0.5px solid #e5edf8;
+  border-radius: 12px;
+  background: #f9fbff;
+}
+#view-review .learning-priority-card__title {
+  color: #172033;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#view-review .learning-priority-card__reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+#view-review .learning-priority-card__reasons li {
+  position: relative;
+  padding-left: 12px;
+  color: #657186;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#view-review .learning-priority-card__reasons li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 7px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #8ca8d2;
+}
+#view-review .learning-priority-card__fallback {
+  margin-top: 6px;
+  color: #8a94a6;
+  font-size: 12px;
+  line-height: 1.55;
+}
+#view-review .learning-priority-card__actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+#view-review .learning-priority-card__btn {
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  letter-spacing: 0;
+  box-shadow: none;
+}
+#view-review .learning-priority-card__btn.primary-btn {
+  box-shadow: 0 5px 11px rgba(37, 99, 235, 0.16);
+}
+#view-review .learning-priority__state {
+  margin-top: 9px;
+  padding: 13px 10px;
+  border-radius: 11px;
+  color: #758196;
+  background: #f8fafc;
+  font-size: 12.5px;
+  line-height: 1.55;
+  text-align: center;
+}
+#view-review .learning-priority__state.is-unavailable {
+  color: #8a6a3c;
+  background: #fffaf3;
+}

@@ -2372,6 +2372,1870 @@ const WrongBook = (function () {
   };
 })();
 
+// ---------- 第五期 5A：只读学习证据索引 ----------
+// 本模块只读取 localStorage，不调用任何写入接口。它统一规范化：
+// pkm_web_v1.records、dailyQuizRecords、wrongBookRetrySessions。
+const LearningEvidence = (function () {
+  const SOURCE = Object.freeze({
+    FORMAL_REVIEW: 'formal_review',
+    DAILY_QUIZ: 'daily_quiz',
+    WRONG_RETRY: 'wrong_retry',
+    UNKNOWN: 'unknown'
+  });
+  const VERIFICATION = Object.freeze({
+    OK: 'ok',
+    PENDING: 'pending_verification',
+    LEGACY: 'legacy',
+    ORPHANED: 'orphaned',
+    INVALID: 'invalid',
+    UNIDENTIFIED: 'unidentified'
+  });
+  const RELIABILITY = Object.freeze({
+    HIGH: 'high',
+    MEDIUM: 'medium',
+    LOW: 'low'
+  });
+  const DATA_SOURCE = Object.freeze({
+    RECORDS: 'records',
+    DAILY_QUIZ: 'dailyQuizRecords',
+    WRONG_RETRY: 'wrongBookRetrySessions'
+  });
+  const FORMAL_RAW_SOURCES = Object.freeze({
+    practice: true,
+    today: true,
+    overdue: true,
+    mastered: true,
+    wrong: true,
+    formal_review: true
+  });
+  const FATAL_ISSUES = Object.freeze({
+    'raw-not-object': true,
+    'invalid-correct': true
+  });
+
+  function text(value) {
+    return value === undefined || value === null ? '' : String(value);
+  }
+
+  function trimmed(value) {
+    return text(value).trim();
+  }
+
+  function isObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function validSnapshotForQuestion(snapshot, questionId) {
+    if (!isObject(snapshot) || !questionId) return null;
+    return trimmed(snapshot.id) === questionId ? snapshot : null;
+  }
+
+  function addUnique(list, value) {
+    if (value === undefined || value === null || value === '') return;
+    if (list.indexOf(value) < 0) list.push(value);
+  }
+
+  function uniqueText(values) {
+    const result = [];
+    (Array.isArray(values) ? values : []).forEach(function (value) {
+      const item = trimmed(value);
+      if (item) addUnique(result, item);
+    });
+    return result;
+  }
+
+  function uniqueBooleans(values) {
+    const result = [];
+    (Array.isArray(values) ? values : []).forEach(function (value) {
+      if (typeof value === 'boolean' && result.indexOf(value) < 0) result.push(value);
+    });
+    return result;
+  }
+
+  function normalizeSource(rawSource) {
+    const value = trimmed(rawSource);
+    if (value === 'daily_quiz') return SOURCE.DAILY_QUIZ;
+    if (value === 'wrong_retry') return SOURCE.WRONG_RETRY;
+    if (FORMAL_RAW_SOURCES[value]) return SOURCE.FORMAL_REVIEW;
+    return SOURCE.UNKNOWN;
+  }
+
+  // 返回可规范化为 UTC ISO 的完整时间；日期-only、缺失、无时区或非法时间均返回 null。
+  function parseReliableTimestamp(value) {
+    const raw = trimmed(value);
+    if (!raw) return null;
+    const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|z|([+-])(\d{2}):?(\d{2}))$/);
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = Number(match[6] || 0);
+    const millisText = match[7] || '';
+    const millis = Number((millisText + '000').slice(0, 3));
+    if (year < 1000 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return null;
+    const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    if (day < 1 || day > maxDay) return null;
+    let offsetMinutes = 0;
+    if (match[8] !== 'Z' && match[8] !== 'z') {
+      const offsetHour = Number(match[10]);
+      const offsetMinute = Number(match[11]);
+      if (offsetHour > 23 || offsetMinute > 59) return null;
+      offsetMinutes = (match[9] === '-' ? -1 : 1) * (offsetHour * 60 + offsetMinute);
+    }
+    const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, millis) - offsetMinutes * 60000;
+    if (!Number.isFinite(utcMs)) return null;
+    return new Date(utcMs).toISOString();
+  }
+
+  function addTimeCandidate(candidate, rawValue, priority, dataSource) {
+    if (rawValue === undefined || rawValue === null) return;
+    const rawTimestamp = text(rawValue);
+    if (!rawTimestamp) return;
+    const timestamp = parseReliableTimestamp(rawTimestamp);
+    candidate.timeCandidates.push({
+      timestamp: timestamp,
+      rawTimestamp: rawTimestamp,
+      timeReliable: Boolean(timestamp),
+      priority: priority,
+      dataSource: dataSource
+    });
+  }
+
+  function createCandidate(eventId, hasEventId) {
+    return {
+      eventId: eventId,
+      hasEventId: hasEventId === true,
+      legacy: hasEventId !== true,
+      noteIdCandidates: [],
+      noteIdOriginalCandidates: [],
+      noteIdRemapPending: false,
+      questionIdCandidates: [],
+      fieldCandidates: [],
+      sourceCandidates: [],
+      correctCandidates: [],
+      timeCandidates: [],
+      originalSources: [],
+      contextIssues: [],
+      sessionStatus: '',
+      dateKey: '',
+      recordType: ''
+    };
+  }
+
+  function addTrace(candidate, descriptor) {
+    candidate.originalSources.push(descriptor);
+  }
+
+  function resolveEvent(event, options) {
+    const opts = options || {};
+    const noteValidation = opts.noteValidation || 'skip';
+    const noteIds = uniqueText(event.noteIdCandidates);
+    const noteIdOriginals = uniqueText(event.noteIdOriginalCandidates);
+    const noteIdRemapPending = event.noteIdRemapPending === true;
+    const questionIds = uniqueText(event.questionIdCandidates);
+    const fields = uniqueText(event.fieldCandidates);
+    const sources = uniqueText(event.sourceCandidates);
+    const corrects = uniqueBooleans(event.correctCandidates);
+    const knownSources = sources.filter(function (source) { return source !== SOURCE.UNKNOWN; });
+    const conflicts = [];
+    const issues = uniqueText(event.contextIssues);
+    const conflictDetails = {};
+
+    if (noteIds.length > 1) {
+      conflicts.push('note-id-conflict');
+      conflictDetails.noteId = noteIds.slice();
+    }
+    if (questionIds.length > 1) {
+      conflicts.push('question-id-conflict');
+      conflictDetails.questionId = questionIds.slice();
+    }
+    if (fields.length > 1) {
+      conflicts.push('field-conflict');
+      conflictDetails.field = fields.slice();
+    }
+    if (corrects.length > 1) {
+      conflicts.push('correct-conflict');
+      conflictDetails.correct = corrects.slice();
+    }
+    if (knownSources.length > 1) {
+      conflicts.push('source-conflict');
+      conflictDetails.source = knownSources.slice();
+    }
+    if (noteIdRemapPending) addUnique(issues, 'note-id-remap-pending');
+    if (noteIds.length === 0) addUnique(issues, 'missing-note-id');
+    if (questionIds.length === 0) addUnique(issues, 'missing-question-id');
+    if (corrects.length === 0) addUnique(issues, 'invalid-correct');
+    if (fields.length === 0) addUnique(issues, 'missing-field');
+    if (!knownSources.length && sources.indexOf(SOURCE.UNKNOWN) >= 0) addUnique(issues, 'source-unknown');
+    if (!event.hasEventId) addUnique(issues, 'legacy-event-id');
+
+    let timestamp = null;
+    let timeReliable = false;
+    let rawTimestamp = '';
+    let timePriority = 0;
+    const timeCandidates = Array.isArray(event.timeCandidates) ? event.timeCandidates : [];
+    const validTimes = timeCandidates.filter(function (item) { return Boolean(item.timestamp); });
+    if (validTimes.length) {
+      const maxPriority = Math.max.apply(null, validTimes.map(function (item) { return Number(item.priority) || 0; }));
+      const top = validTimes.filter(function (item) { return (Number(item.priority) || 0) === maxPriority; });
+      const uniqueTimes = uniqueText(top.map(function (item) { return item.timestamp; }));
+      if (uniqueTimes.length > 1) {
+        conflicts.push('time-conflict');
+        conflictDetails.time = top.map(function (item) {
+          return { timestamp: item.timestamp, rawTimestamp: item.rawTimestamp, dataSource: item.dataSource || '' };
+        });
+      } else {
+        timestamp = uniqueTimes[0];
+        timeReliable = true;
+        timePriority = maxPriority;
+        rawTimestamp = top[0].rawTimestamp || '';
+      }
+    } else if (timeCandidates.length) {
+      addUnique(issues, 'time-invalid');
+      rawTimestamp = timeCandidates[0].rawTimestamp || '';
+    } else {
+      addUnique(issues, 'time-missing');
+    }
+
+    let noteState = 'unknown';
+    let noteExists = null;
+    let orphaned = false;
+    if (noteIds.length === 0) {
+      noteState = 'missing';
+    } else if (noteIds.length > 1) {
+      noteState = 'conflict';
+    } else if (noteValidation === 'available') {
+      noteExists = Boolean(opts.noteIds && opts.noteIds[noteIds[0]]);
+      noteState = noteExists ? 'exists' : 'missing';
+      orphaned = !noteExists;
+      if (orphaned) addUnique(issues, 'note-orphaned');
+    } else if (noteValidation === 'unavailable') {
+      noteState = 'unknown';
+      addUnique(issues, 'notes-unavailable');
+    }
+
+    const source = knownSources.length === 1 ? knownSources[0] : SOURCE.UNKNOWN;
+    const fatal = issues.some(function (issue) { return FATAL_ISSUES[issue] === true; });
+    let verificationStatus = VERIFICATION.OK;
+    if (fatal) verificationStatus = VERIFICATION.INVALID;
+    else if (issues.indexOf('missing-note-id') >= 0 || issues.indexOf('missing-question-id') >= 0) verificationStatus = VERIFICATION.UNIDENTIFIED;
+    else if (
+      conflicts.length || source === SOURCE.UNKNOWN || noteIdRemapPending ||
+      (noteState === 'unknown' && noteValidation !== 'skip') || noteState === 'conflict'
+    ) {
+      verificationStatus = VERIFICATION.PENDING;
+    } else if (orphaned) verificationStatus = VERIFICATION.ORPHANED;
+    else if (!event.hasEventId) verificationStatus = VERIFICATION.LEGACY;
+
+    let reliability = RELIABILITY.HIGH;
+    if (verificationStatus !== VERIFICATION.OK) reliability = RELIABILITY.LOW;
+    else if (!timeReliable || fields.length === 0) reliability = RELIABILITY.MEDIUM;
+
+    const dataSources = uniqueText(event.originalSources.map(function (item) { return item.dataSource; }));
+    const rawSources = uniqueText(event.originalSources.map(function (item) { return item.rawSource; }));
+    const noteIdOriginal = noteIdOriginals.join('|');
+    const final = {
+      eventId: event.eventId,
+      hasEventId: Boolean(event.hasEventId),
+      legacy: !event.hasEventId,
+      noteId: noteIds.length === 1 ? noteIds[0] : '',
+      questionId: questionIds.length === 1 ? questionIds[0] : '',
+      field: fields.length === 1 ? fields[0] : '',
+      source: source,
+      correct: corrects.length === 1 ? corrects[0] : null,
+      timestamp: timestamp,
+      timeReliable: timeReliable,
+      rawTimestamp: rawTimestamp,
+      timePriority: timePriority,
+      reliability: reliability,
+      verificationStatus: verificationStatus,
+      lowConfidence: reliability === RELIABILITY.LOW,
+      orphaned: orphaned,
+      noteExists: noteExists,
+      noteState: noteState,
+      noteIdOriginal: noteIdOriginal,
+      noteIdRemapped: Boolean(
+        noteIds.length === 1 &&
+        noteIdOriginals.some(function (id) { return id !== noteIds[0]; })
+      ),
+      noteIdRemapPending: noteIdRemapPending,
+      originalSource: rawSources.join('|'),
+      originalSourceContainer: dataSources.join('+'),
+      originalSources: event.originalSources.slice(),
+      conflicts: conflicts,
+      conflictDetails: conflictDetails,
+      issues: issues,
+      contextIssues: uniqueText(event.contextIssues),
+      noteIdCandidates: noteIds.slice(),
+      noteIdOriginalCandidates: noteIdOriginals.slice(),
+      questionIdCandidates: questionIds.slice(),
+      fieldCandidates: fields.slice(),
+      sourceCandidates: sources.slice(),
+      correctCandidates: corrects.slice(),
+      timeCandidates: timeCandidates.slice(),
+      sessionStatus: event.sessionStatus || '',
+      dateKey: event.dateKey || '',
+      recordType: event.recordType || ''
+    };
+    return final;
+  }
+
+  function collectFormalReviewEvents(records) {
+    if (!Array.isArray(records)) return [];
+    return records.map(function (raw, index) {
+      if (!isObject(raw)) {
+        const invalid = createCandidate('legacy:invalid:records:' + index, false);
+        invalid.sourceCandidates = [SOURCE.UNKNOWN];
+        invalid.contextIssues = ['raw-not-object'];
+        invalid.recordType = 'invalid-record';
+        addTrace(invalid, { dataSource: DATA_SOURCE.RECORDS, rawSource: '', index: index });
+        return resolveEvent(invalid, { noteValidation: 'skip' });
+      }
+      const rawSource = trimmed(raw.source);
+      const source = normalizeSource(rawSource);
+      const rawEventId = trimmed(raw.eventId);
+      const recordId = trimmed(raw.id);
+      const eventId = rawEventId || ('legacy:records:' + (recordId || 'no-id') + ':' + index);
+      const candidate = createCandidate(eventId, Boolean(rawEventId));
+      const questionId = trimmed(raw.questionId);
+      const snapshot = validSnapshotForQuestion(raw.questionSnapshot, questionId);
+      if (raw.questionSnapshot !== undefined && raw.questionSnapshot !== null && !snapshot) {
+        candidate.contextIssues.push('question-snapshot-mismatch');
+      }
+      addUnique(candidate.noteIdCandidates, trimmed(raw.noteId));
+      if (snapshot) addUnique(candidate.noteIdCandidates, trimmed(snapshot.noteId));
+      addUnique(candidate.noteIdOriginalCandidates, trimmed(raw.noteIdOriginal));
+      if (snapshot) {
+        addUnique(candidate.noteIdOriginalCandidates, trimmed(snapshot.noteIdOriginal));
+        if (snapshot.noteIdRemapPending === true) addUnique(candidate.noteIdOriginalCandidates, trimmed(snapshot.noteId));
+      }
+      candidate.noteIdRemapPending =
+        raw.noteIdRemapPending === true || Boolean(snapshot && snapshot.noteIdRemapPending === true);
+      addUnique(candidate.questionIdCandidates, questionId);
+      addUnique(candidate.fieldCandidates, trimmed(raw.field));
+      if (snapshot) addUnique(candidate.fieldCandidates, trimmed(snapshot.field));
+      candidate.sourceCandidates = [source];
+      if (typeof raw.correct === 'boolean') candidate.correctCandidates = [raw.correct];
+      candidate.recordType = trimmed(raw.type);
+      addTrace(candidate, {
+        dataSource: DATA_SOURCE.RECORDS,
+        rawSource: rawSource,
+        recordId: recordId,
+        index: index,
+        rawTimestamp: trimmed(raw.createdAt) || trimmed(raw.answeredAt)
+      });
+      if (source === SOURCE.FORMAL_REVIEW) addTimeCandidate(candidate, raw.createdAt, 2, DATA_SOURCE.RECORDS);
+      else if (source === SOURCE.DAILY_QUIZ) addTimeCandidate(candidate, raw.answeredAt, 3, DATA_SOURCE.RECORDS);
+      else if (source === SOURCE.WRONG_RETRY) addTimeCandidate(candidate, raw.answeredAt, 1, DATA_SOURCE.RECORDS);
+      return resolveEvent(candidate, { noteValidation: 'skip' });
+    });
+  }
+
+  function collectDailyQuizEvents(dailyRecords) {
+    if (!isObject(dailyRecords)) return [];
+    const events = [];
+    Object.keys(dailyRecords).sort().forEach(function (date) {
+      const day = dailyRecords[date];
+      if (!isObject(day)) return;
+      const questions = Array.isArray(day.questions) ? day.questions : [];
+      const questionMap = {};
+      questions.forEach(function (question) {
+        if (!isObject(question)) return;
+        const questionId = trimmed(question.id);
+        if (questionId) questionMap[questionId] = question;
+      });
+      const answers = isObject(day.answers) ? day.answers : {};
+      Object.keys(answers).sort().forEach(function (answerKey, index) {
+        const answer = answers[answerKey];
+        const rawEventId = isObject(answer) ? trimmed(answer.eventId) : '';
+        const fallback = 'legacy:daily:' + date + ':' + answerKey;
+        const candidate = createCandidate(rawEventId || fallback, Boolean(rawEventId));
+        candidate.dateKey = date;
+        candidate.sourceCandidates = [SOURCE.DAILY_QUIZ];
+        if (!isObject(answer)) {
+          candidate.contextIssues = ['raw-not-object'];
+          candidate.recordType = 'invalid-daily-answer';
+          addTrace(candidate, {
+            dataSource: DATA_SOURCE.DAILY_QUIZ,
+            rawSource: 'daily_quiz',
+            date: date,
+            answerKey: answerKey,
+            index: index
+          });
+          events.push(resolveEvent(candidate, { noteValidation: 'skip' }));
+          return;
+        }
+        const answerQuestionId = trimmed(answer.questionId);
+        addUnique(candidate.questionIdCandidates, answerQuestionId);
+        addUnique(candidate.questionIdCandidates, trimmed(answerKey));
+        const question = questionMap[answerQuestionId] || questionMap[answerKey] || null;
+        if (answerQuestionId && answerKey && answerQuestionId !== answerKey) {
+          candidate.contextIssues.push('question-id-map-conflict');
+        }
+        if (!question) candidate.contextIssues.push('question-snapshot-missing');
+        addUnique(candidate.noteIdCandidates, trimmed(answer.noteId));
+        if (question) addUnique(candidate.noteIdCandidates, trimmed(question.noteId));
+        addUnique(candidate.noteIdCandidates, trimmed(day.noteId));
+        addUnique(candidate.noteIdOriginalCandidates, trimmed(answer.noteIdOriginal));
+        addUnique(candidate.noteIdOriginalCandidates, trimmed(day.noteIdOriginal));
+        if (question) {
+          addUnique(candidate.noteIdOriginalCandidates, trimmed(question.noteIdOriginal));
+          if (question.noteIdRemapPending === true) addUnique(candidate.noteIdOriginalCandidates, trimmed(question.noteId));
+        }
+        if (day.noteIdRemapPending === true) addUnique(candidate.noteIdOriginalCandidates, trimmed(day.noteId));
+        candidate.noteIdRemapPending = Boolean(
+          answer.noteIdRemapPending === true ||
+          day.noteIdRemapPending === true ||
+          (question && question.noteIdRemapPending === true)
+        );
+        addUnique(candidate.fieldCandidates, trimmed(answer.field));
+        if (question) addUnique(candidate.fieldCandidates, trimmed(question.field));
+        if (typeof answer.correct === 'boolean') candidate.correctCandidates = [answer.correct];
+        candidate.recordType = 'daily_quiz_answer';
+        addTrace(candidate, {
+          dataSource: DATA_SOURCE.DAILY_QUIZ,
+          rawSource: trimmed(answer.source) || 'daily_quiz',
+          date: date,
+          answerKey: answerKey,
+          questionId: answerQuestionId || trimmed(answerKey),
+          index: index,
+          rawTimestamp: trimmed(answer.answeredAt)
+        });
+        addTimeCandidate(candidate, answer.answeredAt, 3, DATA_SOURCE.DAILY_QUIZ);
+        events.push(resolveEvent(candidate, { noteValidation: 'skip' }));
+      });
+    });
+    return events;
+  }
+
+  function collectWrongRetryEvents(retryStore) {
+    if (!isObject(retryStore) || !isObject(retryStore.sessions)) return [];
+    const events = [];
+    Object.keys(retryStore.sessions).sort(function (a, b) {
+      const left = retryStore.sessions[a];
+      const right = retryStore.sessions[b];
+      const leftAt = isObject(left) ? trimmed(left.startedAt) : '';
+      const rightAt = isObject(right) ? trimmed(right.startedAt) : '';
+      if (leftAt !== rightAt) return leftAt < rightAt ? -1 : 1;
+      return a < b ? -1 : (a > b ? 1 : 0);
+    }).forEach(function (sessionId) {
+      const session = retryStore.sessions[sessionId];
+      if (!isObject(session) || !Array.isArray(session.items)) return;
+      session.items.forEach(function (item) {
+        if (!isObject(item) || !item.answer) return;
+        const answer = item.answer;
+        const questionId = trimmed(item.questionId);
+        const snapshot = validSnapshotForQuestion(item.questionSnapshot, questionId);
+        const rawEventId = isObject(answer) ? trimmed(answer.eventId) : '';
+        const itemId = trimmed(item.itemId);
+        const fallback = 'legacy:retry:' + sessionId + ':' + (itemId || 'no-item');
+        const candidate = createCandidate(rawEventId || fallback, Boolean(rawEventId));
+        if (item.questionSnapshot !== undefined && item.questionSnapshot !== null && !snapshot) {
+          candidate.contextIssues.push('question-snapshot-mismatch');
+        }
+        candidate.sessionStatus = trimmed(session.status);
+        candidate.sourceCandidates = [SOURCE.WRONG_RETRY];
+        addUnique(candidate.questionIdCandidates, questionId);
+        addUnique(candidate.noteIdCandidates, trimmed(item.noteId));
+        if (snapshot) addUnique(candidate.noteIdCandidates, trimmed(snapshot.noteId));
+        addUnique(candidate.noteIdOriginalCandidates, trimmed(item.noteIdOriginal));
+        if (snapshot) {
+          addUnique(candidate.noteIdOriginalCandidates, trimmed(snapshot.noteIdOriginal));
+          if (snapshot.noteIdRemapPending === true) addUnique(candidate.noteIdOriginalCandidates, trimmed(snapshot.noteId));
+        }
+        candidate.noteIdRemapPending =
+          item.noteIdRemapPending === true || Boolean(snapshot && snapshot.noteIdRemapPending === true);
+        addUnique(candidate.fieldCandidates, trimmed(item.field));
+        if (snapshot) addUnique(candidate.fieldCandidates, trimmed(snapshot.field));
+        candidate.recordType = 'wrong_retry_answer';
+        if (!isObject(answer)) {
+          candidate.contextIssues = ['raw-not-object'];
+          addTrace(candidate, {
+            dataSource: DATA_SOURCE.WRONG_RETRY,
+            rawSource: 'wrong_retry',
+            sessionId: sessionId,
+            itemId: itemId,
+            sessionStatus: trimmed(session.status)
+          });
+          events.push(resolveEvent(candidate, { noteValidation: 'skip' }));
+          return;
+        }
+        if (typeof answer.correct === 'boolean') candidate.correctCandidates = [answer.correct];
+        addTrace(candidate, {
+          dataSource: DATA_SOURCE.WRONG_RETRY,
+          rawSource: 'wrong_retry',
+          sessionId: sessionId,
+          itemId: itemId,
+          sessionStatus: trimmed(session.status),
+          rawTimestamp: trimmed(answer.answeredAt)
+        });
+        addTimeCandidate(candidate, answer.answeredAt, 1, DATA_SOURCE.WRONG_RETRY);
+        events.push(resolveEvent(candidate, { noteValidation: 'skip' }));
+      });
+    });
+    return events;
+  }
+
+  function mergeCandidateArrays(target, source) {
+    [
+      'noteIdCandidates', 'noteIdOriginalCandidates', 'questionIdCandidates', 'fieldCandidates', 'sourceCandidates',
+      'correctCandidates', 'contextIssues'
+    ].forEach(function (key) {
+      (source[key] || []).forEach(function (value) { addUnique(target[key], value); });
+    });
+    const timeSeen = {};
+    (source.timeCandidates || []).forEach(function (item) {
+      const key = JSON.stringify(item);
+      if (!timeSeen[key]) {
+        timeSeen[key] = true;
+        target.timeCandidates.push(item);
+      }
+    });
+    (source.originalSources || []).forEach(function (item) {
+      const key = JSON.stringify(item);
+      if (!target._traceSeen[key]) {
+        target._traceSeen[key] = true;
+        target.originalSources.push(item);
+      }
+    });
+  }
+
+  function mergeGroup(group) {
+    if (group.length === 1) {
+      const single = group[0];
+      return resolveEvent({
+        eventId: single.eventId,
+        hasEventId: single.hasEventId,
+        noteIdCandidates: single.noteIdCandidates || [],
+        noteIdOriginalCandidates: single.noteIdOriginalCandidates || [],
+        noteIdRemapPending: single.noteIdRemapPending === true,
+        questionIdCandidates: single.questionIdCandidates || [],
+        fieldCandidates: single.fieldCandidates || [],
+        sourceCandidates: single.sourceCandidates || [],
+        correctCandidates: single.correctCandidates || [],
+        timeCandidates: single.timeCandidates || [],
+        originalSources: single.originalSources || [],
+        contextIssues: single.contextIssues || [],
+        sessionStatus: single.sessionStatus || '',
+        dateKey: single.dateKey || '',
+        recordType: single.recordType || ''
+      }, { noteValidation: 'skip' });
+    }
+    const base = createCandidate(group[0].eventId, group.some(function (item) { return item.hasEventId === true; }));
+    base._traceSeen = {};
+    group.forEach(function (item) {
+      mergeCandidateArrays(base, item);
+      if (item.noteIdRemapPending === true) base.noteIdRemapPending = true;
+      if (!base.sessionStatus && item.sessionStatus) base.sessionStatus = item.sessionStatus;
+      if (!base.dateKey && item.dateKey) base.dateKey = item.dateKey;
+      if (!base.recordType && item.recordType) base.recordType = item.recordType;
+    });
+    delete base._traceSeen;
+    return resolveEvent(base, { noteValidation: 'skip' });
+  }
+
+  function deduplicateLearningEvents(events) {
+    if (!Array.isArray(events)) return [];
+    const groups = {};
+    const order = [];
+    events.forEach(function (event) {
+      const key = (event.hasEventId ? 'id:' : 'legacy:') + text(event.eventId);
+      if (!groups[key]) {
+        groups[key] = [];
+        order.push(key);
+      }
+      groups[key].push(event);
+    });
+    return order.map(function (key) { return mergeGroup(groups[key]); });
+  }
+
+  function validateLearningEvents(events, options) {
+    const opts = options || {};
+    const noteIds = {};
+    if (Array.isArray(opts.notes)) {
+      opts.notes.forEach(function (note) {
+        if (isObject(note) && trimmed(note.id)) noteIds[trimmed(note.id)] = true;
+      });
+    }
+    return (Array.isArray(events) ? events : []).map(function (event) {
+      return resolveEvent(event, {
+        noteValidation: opts.notesAvailable ? 'available' : 'unavailable',
+        noteIds: noteIds
+      });
+    });
+  }
+
+  function readJsonSource(key) {
+    if (typeof localStorage === 'undefined' || !localStorage || typeof localStorage.getItem !== 'function') {
+      return { key: key, present: false, ok: false, value: null, error: 'localStorage 不可用' };
+    }
+    let raw;
+    try {
+      raw = localStorage.getItem(key);
+    } catch (error) {
+      return { key: key, present: false, ok: false, value: null, error: error && error.message ? error.message : '读取失败' };
+    }
+    if (raw === null) return { key: key, present: false, ok: true, value: null, error: '' };
+    try {
+      return { key: key, present: true, ok: true, value: JSON.parse(raw), error: '' };
+    } catch (error) {
+      return {
+        key: key,
+        present: true,
+        ok: false,
+        value: null,
+        error: error && error.message ? error.message : 'JSON 解析失败'
+      };
+    }
+  }
+
+  function readSources() {
+    const mainRead = readJsonSource(STORAGE_KEY);
+    const dailyRead = readJsonSource(DAILY_QUIZ_STORAGE_KEY);
+    const retryRead = readJsonSource(WRONG_RETRY_STORAGE_KEY);
+    const state = {
+      main: {
+        key: STORAGE_KEY,
+        present: mainRead.present,
+        ok: mainRead.ok,
+        value: { notes: [], records: [] },
+        notesAvailable: true,
+        recordsAvailable: true,
+        error: mainRead.error,
+        warnings: []
+      },
+      dailyQuiz: {
+        key: DAILY_QUIZ_STORAGE_KEY,
+        present: dailyRead.present,
+        ok: dailyRead.ok,
+        value: {},
+        error: dailyRead.error,
+        warnings: []
+      },
+      wrongRetry: {
+        key: WRONG_RETRY_STORAGE_KEY,
+        present: retryRead.present,
+        ok: retryRead.ok,
+        value: { version: 1, sessions: {} },
+        version: 1,
+        compatible: true,
+        error: retryRead.error,
+        warnings: []
+      }
+    };
+
+    if (state.main.present) {
+      if (!state.main.ok) {
+        state.main.notesAvailable = false;
+        state.main.recordsAvailable = false;
+      } else if (!isObject(mainRead.value)) {
+        state.main.ok = false;
+        state.main.notesAvailable = false;
+        state.main.recordsAvailable = false;
+        state.main.error = '主数据根节点不是对象';
+      } else {
+        state.main.notesAvailable = Array.isArray(mainRead.value.notes);
+        state.main.recordsAvailable = Array.isArray(mainRead.value.records);
+        state.main.value = {
+          notes: state.main.notesAvailable ? mainRead.value.notes : [],
+          records: state.main.recordsAvailable ? mainRead.value.records : []
+        };
+        if (!state.main.notesAvailable) state.main.warnings.push('notes 字段缺失或不是数组');
+        if (!state.main.recordsAvailable) state.main.warnings.push('records 字段缺失或不是数组');
+      }
+    }
+
+    if (state.dailyQuiz.present) {
+      if (!state.dailyQuiz.ok) {
+        state.dailyQuiz.value = {};
+      } else if (!isObject(dailyRead.value)) {
+        state.dailyQuiz.ok = false;
+        state.dailyQuiz.error = '每日选择题数据根节点不是对象';
+        state.dailyQuiz.value = {};
+      } else {
+        state.dailyQuiz.value = dailyRead.value;
+      }
+    }
+
+    if (state.wrongRetry.present) {
+      if (!state.wrongRetry.ok) {
+        state.wrongRetry.value = { version: 1, sessions: {} };
+      } else if (!isObject(retryRead.value)) {
+        state.wrongRetry.ok = false;
+        state.wrongRetry.error = '错题重练数据根节点不是对象';
+        state.wrongRetry.value = { version: 1, sessions: {} };
+      } else {
+        state.wrongRetry.version = typeof retryRead.value.version === 'number' ? retryRead.value.version : 0;
+        state.wrongRetry.compatible = state.wrongRetry.version === 1;
+        if (!isObject(retryRead.value.sessions)) {
+          state.wrongRetry.ok = false;
+          state.wrongRetry.error = '错题重练 sessions 字段缺失或不是对象';
+          state.wrongRetry.value = { version: 1, sessions: {} };
+        } else {
+          state.wrongRetry.value = retryRead.value;
+          if (!state.wrongRetry.compatible) state.wrongRetry.warnings.push('错题重练数据版本不是 1，已只读保留原始结构');
+        }
+      }
+    }
+
+    return state;
+  }
+
+  function sourceDiagnostics(state) {
+    return {
+      main: {
+        key: state.main.key,
+        present: state.main.present,
+        ok: state.main.ok,
+        notesAvailable: state.main.notesAvailable,
+        recordsAvailable: state.main.recordsAvailable,
+        error: state.main.error || '',
+        warnings: state.main.warnings.slice()
+      },
+      dailyQuiz: {
+        key: state.dailyQuiz.key,
+        present: state.dailyQuiz.present,
+        ok: state.dailyQuiz.ok,
+        error: state.dailyQuiz.error || '',
+        warnings: state.dailyQuiz.warnings.slice()
+      },
+      wrongRetry: {
+        key: state.wrongRetry.key,
+        present: state.wrongRetry.present,
+        ok: state.wrongRetry.ok,
+        version: state.wrongRetry.version,
+        compatible: state.wrongRetry.compatible,
+        error: state.wrongRetry.error || '',
+        warnings: state.wrongRetry.warnings.slice()
+      }
+    };
+  }
+
+  function readErrorList(state) {
+    const errors = [];
+    ['main', 'dailyQuiz', 'wrongRetry'].forEach(function (name) {
+      const source = state[name];
+      if (!source.ok && source.error) errors.push({ source: name, message: source.error });
+      (source.warnings || []).forEach(function (message) {
+        errors.push({ source: name, message: message });
+      });
+    });
+    return errors;
+  }
+
+  function emptyCounts() {
+    const counts = {};
+    counts[SOURCE.FORMAL_REVIEW] = 0;
+    counts[SOURCE.DAILY_QUIZ] = 0;
+    counts[SOURCE.WRONG_RETRY] = 0;
+    counts[SOURCE.UNKNOWN] = 0;
+    return counts;
+  }
+
+  function buildFromSources(sourceState) {
+    const state = sourceState || readSources();
+    const notesAvailable = Boolean(state.main && state.main.ok && state.main.notesAvailable);
+    const records = state.main && state.main.ok && state.main.recordsAvailable ? state.main.value.records : [];
+    const notes = state.main && state.main.ok && state.main.notesAvailable ? state.main.value.notes : [];
+    const dailyRecords = state.dailyQuiz && state.dailyQuiz.ok ? state.dailyQuiz.value : {};
+    const retryStore = state.wrongRetry && state.wrongRetry.ok ? state.wrongRetry.value : {};
+    const rawCandidates = [];
+
+    collectFormalReviewEvents(records).forEach(function (event) { rawCandidates.push(event); });
+    collectDailyQuizEvents(dailyRecords).forEach(function (event) { rawCandidates.push(event); });
+    collectWrongRetryEvents(retryStore).forEach(function (event) { rawCandidates.push(event); });
+
+    const deduplicated = deduplicateLearningEvents(rawCandidates);
+    const events = validateLearningEvents(deduplicated, { notes: notes, notesAvailable: notesAvailable });
+    const byNoteId = {};
+    events.forEach(function (event) {
+      if (!event.noteId) return;
+      if (!byNoteId[event.noteId]) byNoteId[event.noteId] = [];
+      byNoteId[event.noteId].push(event);
+    });
+
+    const sourceCounts = emptyCounts();
+    const rawSourceCounts = emptyCounts();
+    rawCandidates.forEach(function (event) {
+      if (rawSourceCounts[event.source] === undefined) rawSourceCounts[event.source] = 0;
+      rawSourceCounts[event.source] += 1;
+    });
+    events.forEach(function (event) {
+      if (sourceCounts[event.source] === undefined) sourceCounts[event.source] = 0;
+      sourceCounts[event.source] += 1;
+    });
+
+    const diagnostics = {
+      totalEvents: events.length,
+      rawEvents: rawCandidates.length,
+      deduplicatedEvents: rawCandidates.length - events.length,
+      legacyEvents: events.filter(function (event) { return event.legacy; }).length,
+      unreliableTimeEvents: events.filter(function (event) { return !event.timeReliable; }).length,
+      conflictedEvents: events.filter(function (event) { return event.conflicts.length > 0; }).length,
+      orphanedEvents: events.filter(function (event) { return event.orphaned; }).length,
+      invalidEvents: events.filter(function (event) {
+        return event.verificationStatus === VERIFICATION.INVALID || event.verificationStatus === VERIFICATION.UNIDENTIFIED;
+      }).length,
+      malformedEvents: events.filter(function (event) { return event.verificationStatus === VERIFICATION.INVALID; }).length,
+      unidentifiedEvents: events.filter(function (event) { return event.verificationStatus === VERIFICATION.UNIDENTIFIED; }).length,
+      sourceCounts: sourceCounts,
+      rawSourceCounts: rawSourceCounts,
+      sourceStatus: sourceDiagnostics(state),
+      readErrors: readErrorList(state),
+      notesAvailable: notesAvailable,
+      complete: Boolean(
+        state.main && state.main.ok && state.main.notesAvailable && state.main.recordsAvailable &&
+        state.dailyQuiz && state.dailyQuiz.ok &&
+        state.wrongRetry && state.wrongRetry.ok && state.wrongRetry.compatible
+      )
+    };
+    return { events: events, byNoteId: byNoteId, diagnostics: diagnostics };
+  }
+
+  function build(options) {
+    const opts = options || {};
+    return buildFromSources(opts.sourceState || readSources());
+  }
+
+  const api = {
+    SOURCES: SOURCE,
+    VERIFICATION_STATUSES: VERIFICATION,
+    RELIABILITY_LEVELS: RELIABILITY,
+    DATA_SOURCES: DATA_SOURCE,
+    collectFormalReviewEvents: collectFormalReviewEvents,
+    collectDailyQuizEvents: collectDailyQuizEvents,
+    collectWrongRetryEvents: collectWrongRetryEvents,
+    deduplicateLearningEvents: deduplicateLearningEvents,
+    validateLearningEvents: validateLearningEvents,
+    readSources: readSources,
+    buildFromSources: buildFromSources,
+    build: build
+  };
+  if (typeof globalThis !== 'undefined') globalThis.PKMLearningEvidence = api;
+  return api;
+})();
+
+function buildLearningEvidenceIndex(options) {
+  return LearningEvidence.build(options);
+}
+
+// ---------- 第五期 5B：薄弱知识评分与优先级排序 ----------
+// 本模块只在 5A 证据索引和当前知识数据上计算，不读写 localStorage。
+// 默认参数是项目内的规则参数，并未由真实用户数据校准。
+const LearningPriority = (function () {
+  const TIER = Object.freeze({ WEAK_EVIDENCE: 1, REVIEW_DUE: 2, BASELINE_PENDING: 3 });
+  const TIER_META = Object.freeze({
+    1: { key: 'weak_evidence', label: '有薄弱证据' },
+    2: { key: 'review_due', label: '正式复习到期' },
+    3: { key: 'baseline_pending', label: '待建立基线' }
+  });
+  const SOURCE_KEYS = ['formal_review', 'daily_quiz', 'wrong_retry', 'unknown'];
+  const DAY_MS = 86400000;
+
+  function isObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function text(value) {
+    return value === undefined || value === null ? '' : String(value);
+  }
+
+  function trimmed(value) {
+    return text(value).trim();
+  }
+
+  function clamp(value) {
+    return Math.max(0, Math.min(1, value));
+  }
+
+  function round6(value) {
+    return Math.round(Number(value) * 1000000) / 1000000;
+  }
+
+  function numberValue(value, fallback) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
+  }
+
+  function addUnique(list, value) {
+    if (value === undefined || value === null || value === '') return;
+    if (list.indexOf(value) < 0) list.push(value);
+  }
+
+  function lexicalCompare(left, right) {
+    const a = text(left);
+    const b = text(right);
+    return a < b ? -1 : (a > b ? 1 : 0);
+  }
+
+  function deepFreeze(value) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
+    Object.keys(value).forEach(function (key) { deepFreeze(value[key]); });
+    return Object.freeze(value);
+  }
+
+  function copyConfigValue(value) {
+    if (Array.isArray(value)) return value.map(copyConfigValue);
+    if (isObject(value)) {
+      const copy = {};
+      Object.keys(value).forEach(function (key) { copy[key] = copyConfigValue(value[key]); });
+      return copy;
+    }
+    return value;
+  }
+
+  function mergeConfig(base, override) {
+    const result = copyConfigValue(base);
+    if (!isObject(override)) return result;
+    Object.keys(override).forEach(function (key) {
+      if (override[key] === undefined) return;
+      if (isObject(result[key]) && isObject(override[key])) {
+        result[key] = mergeConfig(result[key], override[key]);
+      } else {
+        result[key] = copyConfigValue(override[key]);
+      }
+    });
+    return result;
+  }
+
+  const DEFAULT_CONFIG = deepFreeze({
+    evidence: {
+      // 错误权重：正式复习最高，重练次之，每日选择题为辅助，unknown 不归入正式复习。
+      sourceWeights: { formal_review: 1.0, daily_quiz: 0.3, wrong_retry: 0.4, unknown: 0.15 },
+      // 正确权重只抵消同来源的错误，避免用辅助来源或重练正确抹平正式复习错误。
+      correctWeights: { formal_review: 0.55, daily_quiz: 0.12, wrong_retry: 0.2, unknown: 0.05 },
+      // 各来源的时间半衰期；这些是规则默认值，不是真实用户数据校准结果。
+      halfLifeDays: { formal_review: 45, daily_quiz: 30, wrong_retry: 35, unknown: 60 },
+      // 时间不可靠时不能假设发生在今天，只保留较低的静态历史权重。
+      unreliableTimeFactor: 0.35,
+      // 没有原始 eventId 的 legacy 事件继续保留，但降低权重。
+      legacyFactor: 0.55,
+      // reviewStatus 只作状态辅助，不能直接覆盖答题事件证据。
+      statusAdjustment: { unmastered: 0.08, needs_review: 0.05, mastered: -0.08, unknown: 0 },
+      // 连续错误只加有限增量，不无限累计。
+      consecutiveWrongBonus: { formal_review: 0.1, daily_quiz: 0.03, wrong_retry: 0.04, unknown: 0 },
+      consecutiveWrongMaxExtra: 2,
+      saturationConstant: 1.0,
+      tier1MinimumWeakness: 0.02,
+      recentWindowDays: 30,
+      baselineMinimumEvents: 1
+    },
+    urgency: {
+      // 到期/逾期区间只决定紧迫度，不参与薄弱度计算。
+      overdueBase: 0.55,
+      overdueStep: 0.15,
+      dueToday: 0.45,
+      futureBase: 0.18,
+      futureHalfLifeDays: 14,
+      // mastered 降低日期带来的紧迫度；没有错误证据时不会单凭旧日期进入到期层。
+      statusFactor: { unmastered: 1.0, needs_review: 1.05, mastered: 0.15, unknown: 0.7 }
+    },
+    confidence: {
+      targetEventCount: 6,
+      // 置信度只看证据数量、字段完整性和来源完整性，不看作答对错或薄弱度。
+      weights: {
+        sourceCoverage: 0.25,
+        eventVolume: 0.2,
+        eventIdReliability: 0.15,
+        timeReliability: 0.15,
+        sourceClarity: 0.1,
+        usableShare: 0.1,
+        structuralCompleteness: 0.05
+      },
+      volumeFactorFloor: 0.55,
+      incompleteSourceCoverage: 0.25,
+      conflictPenaltyPerEvent: 0.15,
+      maxConflictPenalty: 0.45,
+      orphanPenaltyPerEvent: 0.03,
+      maxOrphanPenalty: 0.15
+    },
+    ranking: {
+      // 置信度只作为排序修正，不解释为答题正确概率。
+      confidenceScaleBase: 0.75,
+      // 分层优先：第一层优先薄弱证据，第二层优先到期，第三层优先待建立基线。
+      tier1: { weakness: 0.65, urgency: 0.25, confidence: 0.1 },
+      tier2: { urgency: 0.8, confidence: 0.2 },
+      tier3: { urgency: 0.45, confidence: 0.25, baselineNeed: 0.3 }
+    }
+  });
+
+  function normalizeDateKey(value) {
+    if (typeof value !== 'string') return '';
+    const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/);
+    if (!match) return '';
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (year < 1000 || month < 1 || month > 12 || day < 1) return '';
+    const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    if (day > maxDay) return '';
+    return match[1] + '-' + match[2] + '-' + match[3];
+  }
+
+  function dateKeyMs(value) {
+    const key = normalizeDateKey(value);
+    if (!key) return null;
+    const parts = key.split('-');
+    return Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  }
+
+  function parseAsOf(value) {
+    if (value === undefined || value === null || value === '') return null;
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      const dateKey = new Date(value).toISOString().slice(0, 10);
+      return { ms: value, dateKey: dateKey, raw: value };
+    }
+    if (Object.prototype.toString.call(value) === '[object Date]') {
+      const ms = value.getTime();
+      if (!Number.isFinite(ms)) return null;
+      return { ms: ms, dateKey: new Date(ms).toISOString().slice(0, 10), raw: value };
+    }
+    if (typeof value !== 'string') return null;
+    const raw = value.trim();
+    const dateOnly = normalizeDateKey(raw);
+    if (dateOnly && /^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      return { ms: dateKeyMs(dateOnly), dateKey: dateOnly, raw: value };
+    }
+    const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|z|([+-])(\d{2}):?(\d{2}))$/);
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = Number(match[6] || 0);
+    const millis = Number(((match[7] || '') + '000').slice(0, 3));
+    if (year < 1000 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return null;
+    const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    if (day < 1 || day > maxDay) return null;
+    let offsetMinutes = 0;
+    if (match[8] !== 'Z' && match[8] !== 'z') {
+      const offsetHour = Number(match[10]);
+      const offsetMinute = Number(match[11]);
+      if (offsetHour > 23 || offsetMinute > 59) return null;
+      offsetMinutes = (match[9] === '-' ? -1 : 1) * (offsetHour * 60 + offsetMinute);
+    }
+    const ms = Date.UTC(year, month - 1, day, hour, minute, second, millis) - offsetMinutes * 60000;
+    if (!Number.isFinite(ms)) return null;
+    return { ms: ms, dateKey: new Date(ms).toISOString().slice(0, 10), raw: value };
+  }
+
+  function dayDifference(fromKey, toKey) {
+    const from = dateKeyMs(fromKey);
+    const to = dateKeyMs(toKey);
+    if (from === null || to === null) return null;
+    return Math.round((to - from) / DAY_MS);
+  }
+
+  function normalizeReviewStatus(value) {
+    const status = trimmed(value);
+    if (status === 'unmastered' || status === 'needs_review' || status === 'mastered') return status;
+    return 'unknown';
+  }
+
+  function normalizeSessionStatus(value) {
+    const status = trimmed(value);
+    if (status === 'in_progress' || status === 'completed' || status === 'abandoned') return status;
+    return 'unknown';
+  }
+
+  function eventTimeMs(event) {
+    if (!event || event.timeReliable !== true || !event.timestamp) return null;
+    const ms = Date.parse(event.timestamp);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function usableEvent(event) {
+    if (!isObject(event) || event.orphaned === true) return false;
+    if (typeof event.correct !== 'boolean') return false;
+    if (!text(event.questionId)) return false;
+    if (Array.isArray(event.conflicts) && event.conflicts.length) return false;
+    if (event.verificationStatus === 'invalid' || event.verificationStatus === 'unidentified' || event.verificationStatus === 'orphaned') return false;
+    return true;
+  }
+
+  function eventSource(event) {
+    const source = text(event && event.source);
+    return SOURCE_KEYS.indexOf(source) >= 0 ? source : 'unknown';
+  }
+
+  function emptySourceStats() {
+    return {
+      eventCount: 0,
+      usableCount: 0,
+      wrongCount: 0,
+      correctCount: 0,
+      errorScore: 0,
+      correctScore: 0,
+      reliableTimeCount: 0,
+      unreliableTimeCount: 0,
+      recentWrongCount: 0,
+      recentCorrectCount: 0,
+      lastResult: null,
+      lastTimestamp: '',
+      consecutiveWrong: 0
+    };
+  }
+
+  function createSummary() {
+    const summary = {
+      eventCount: 0,
+      usableEventCount: 0,
+      skippedEventCount: 0,
+      conflictEventCount: 0,
+      invalidEventCount: 0,
+      sourceUnknownEventCount: 0,
+      legacyEventCount: 0,
+      unreliableTimeEventCount: 0,
+      futureTimestampEventCount: 0,
+      fieldMissingEventCount: 0,
+      noteIdRemapPendingEventCount: 0,
+      snapshotMismatchEventCount: 0,
+      usableReliableIdCount: 0,
+      usableReliableTimeCount: 0,
+      usableKnownSourceCount: 0,
+      structuralIssueEventCount: 0,
+      recentCorrectCount: 0,
+      recentWrongCount: 0,
+      hasErrorEvidence: false,
+      sources: {},
+      retrySessionStatusCounts: { in_progress: 0, completed: 0, abandoned: 0, unknown: 0 }
+    };
+    SOURCE_KEYS.forEach(function (key) { summary.sources[key] = emptySourceStats(); });
+    return summary;
+  }
+
+  function summarizeNoteEvents(noteId, events, asOfInfo, config) {
+    const summary = createSummary();
+    const orderedBySource = {};
+    SOURCE_KEYS.forEach(function (key) { orderedBySource[key] = []; });
+    const recentWindowDays = Math.max(0, numberValue(config.evidence.recentWindowDays, 30));
+
+    (Array.isArray(events) ? events : []).forEach(function (event, index) {
+      if (!isObject(event)) return;
+      if (event.noteId && event.noteId !== noteId) return;
+      summary.eventCount += 1;
+      const sourceKey = eventSource(event);
+      const source = summary.sources[sourceKey];
+      source.eventCount += 1;
+      if (Array.isArray(event.conflicts) && event.conflicts.length) summary.conflictEventCount += 1;
+      if (
+        event.verificationStatus === 'invalid' ||
+        event.verificationStatus === 'unidentified' ||
+        event.verificationStatus === 'orphaned'
+      ) {
+        summary.invalidEventCount += 1;
+      }
+      if (!usableEvent(event)) {
+        summary.skippedEventCount += 1;
+        return;
+      }
+
+      summary.usableEventCount += 1;
+      source.usableCount += 1;
+      if (event.correct === false) {
+        source.wrongCount += 1;
+        summary.hasErrorEvidence = true;
+      } else {
+        source.correctCount += 1;
+      }
+      if (event.hasEventId === true) summary.usableReliableIdCount += 1;
+      else summary.legacyEventCount += 1;
+      if (sourceKey !== 'unknown') summary.usableKnownSourceCount += 1;
+      else summary.sourceUnknownEventCount += 1;
+      if (event.noteIdRemapPending === true) summary.noteIdRemapPendingEventCount += 1;
+      if (!text(event.field)) summary.fieldMissingEventCount += 1;
+      if (
+        event.contextIssues &&
+        (event.contextIssues.indexOf('question-snapshot-mismatch') >= 0 ||
+         event.contextIssues.indexOf('question-snapshot-id-mismatch') >= 0)
+      ) {
+        summary.snapshotMismatchEventCount += 1;
+      }
+      if (
+        !text(event.field) ||
+        event.noteIdRemapPending === true ||
+        (event.contextIssues && event.contextIssues.indexOf('question-snapshot-mismatch') >= 0)
+      ) {
+        summary.structuralIssueEventCount += 1;
+      }
+      if (sourceKey === 'wrong_retry') {
+        const sessionStatus = normalizeSessionStatus(event.sessionStatus);
+        summary.retrySessionStatusCounts[sessionStatus] += 1;
+      }
+
+      const timeMs = eventTimeMs(event);
+      let factor = 1;
+      let isRecent = false;
+      if (timeMs !== null) {
+        const ageDaysRaw = (asOfInfo.ms - timeMs) / DAY_MS;
+        const ageDays = Math.max(0, ageDaysRaw);
+        const halfLife = Math.max(0.0001, numberValue(config.evidence.halfLifeDays[sourceKey], 45));
+        factor *= Math.pow(0.5, ageDays / halfLife);
+        summary.usableReliableTimeCount += 1;
+        source.reliableTimeCount += 1;
+        if (ageDaysRaw < 0) {
+          summary.futureTimestampEventCount += 1;
+        } else {
+          orderedBySource[sourceKey].push({
+            ms: timeMs,
+            correct: event.correct,
+            eventId: event.eventId,
+            index: index,
+            timestamp: event.timestamp
+          });
+          if (ageDaysRaw <= recentWindowDays) isRecent = true;
+        }
+      } else {
+        factor *= Math.max(0, numberValue(config.evidence.unreliableTimeFactor, 0.35));
+        summary.unreliableTimeEventCount += 1;
+        source.unreliableTimeCount += 1;
+      }
+      if (event.hasEventId !== true) {
+        factor *= Math.max(0, numberValue(config.evidence.legacyFactor, 0.55));
+      }
+      if (isRecent) {
+        if (event.correct === false) {
+          summary.recentWrongCount += 1;
+          source.recentWrongCount += 1;
+        } else {
+          summary.recentCorrectCount += 1;
+          source.recentCorrectCount += 1;
+        }
+      }
+      const baseWeight = event.correct === false
+        ? numberValue(config.evidence.sourceWeights[sourceKey], 0)
+        : numberValue(config.evidence.correctWeights[sourceKey], 0);
+      if (event.correct === false) source.errorScore += baseWeight * factor;
+      else source.correctScore += baseWeight * factor;
+    });
+
+    SOURCE_KEYS.forEach(function (sourceKey) {
+      const ordered = orderedBySource[sourceKey].sort(function (left, right) {
+        if (left.ms !== right.ms) return left.ms < right.ms ? -1 : 1;
+        const byEventId = lexicalCompare(left.eventId, right.eventId);
+        if (byEventId !== 0) return byEventId;
+        return left.index - right.index;
+      });
+      if (!ordered.length) return;
+      const stats = summary.sources[sourceKey];
+      const last = ordered[ordered.length - 1];
+      stats.lastResult = last.correct;
+      stats.lastTimestamp = last.timestamp;
+      let streak = 0;
+      for (let i = ordered.length - 1; i >= 0; i -= 1) {
+        if (ordered[i].correct === false) streak += 1;
+        else break;
+      }
+      stats.consecutiveWrong = streak;
+    });
+    return summary;
+  }
+
+  function calculateWeakness(summary, note, config) {
+    const cfg = config || DEFAULT_CONFIG;
+    const perSourceNet = {};
+    let totalErrorScore = 0;
+    let totalCorrectScore = 0;
+    SOURCE_KEYS.forEach(function (sourceKey) {
+      const source = summary.sources[sourceKey];
+      const net = Math.max(0, source.errorScore - source.correctScore);
+      perSourceNet[sourceKey] = round6(net);
+      totalErrorScore += source.errorScore;
+      totalCorrectScore += source.correctScore;
+    });
+    // 正确回答可以抵消整体错误证据，但不同来源使用不同权重；
+    // 辅助来源的正确回答不能单独把正式复习错误清零。
+    const grossNet = Math.max(0, totalErrorScore - totalCorrectScore);
+    let streakBonus = 0;
+    const maxExtra = Math.max(0, numberValue(cfg.evidence.consecutiveWrongMaxExtra, 2));
+    SOURCE_KEYS.forEach(function (sourceKey) {
+      const source = summary.sources[sourceKey];
+      const extra = Math.max(0, source.consecutiveWrong - 1);
+      if (extra > 0 && source.lastResult === false) {
+        streakBonus += Math.max(0, numberValue(cfg.evidence.consecutiveWrongBonus[sourceKey], 0)) *
+          Math.min(extra, maxExtra);
+      }
+    });
+    const reviewStatus = normalizeReviewStatus(note && note.reviewStatus);
+    const statusAdjustment = numberValue(cfg.evidence.statusAdjustment[reviewStatus], 0);
+    const net = Math.max(0, grossNet + streakBonus + statusAdjustment);
+    const saturation = Math.max(0.0001, numberValue(cfg.evidence.saturationConstant, 1));
+    return {
+      weakness: round6(net / (net + saturation)),
+      net: round6(net),
+      grossNet: round6(grossNet),
+      totalErrorScore: round6(totalErrorScore),
+      totalCorrectScore: round6(totalCorrectScore),
+      perSourceNet: perSourceNet,
+      streakBonus: round6(streakBonus),
+      statusAdjustment: round6(statusAdjustment),
+      reviewStatus: reviewStatus
+    };
+  }
+
+  function calculateUrgency(note, asOf, config) {
+    const cfg = config || DEFAULT_CONFIG;
+    const asOfInfo = isObject(asOf) && typeof asOf.dateKey === 'string' ? asOf : parseAsOf(asOf);
+    if (!asOfInfo) throw new Error('asOf 必须是有效日期或带时区的 ISO 时间');
+    const reviewStatus = normalizeReviewStatus(note && note.reviewStatus);
+    const rawReviewDate = trimmed(note && note.reviewDate);
+    const reviewDate = normalizeDateKey(rawReviewDate);
+    const result = {
+      urgency: 0,
+      due: false,
+      overdueDays: 0,
+      daysUntilDue: null,
+      urgencyStatus: reviewDate ? 'invalid' : 'missing',
+      reviewStatus: reviewStatus,
+      reviewStatusKnown: reviewStatus !== 'unknown',
+      reviewDate: reviewDate,
+      reviewDateRaw: rawReviewDate,
+      reviewDateValid: Boolean(reviewDate),
+      mastered: reviewStatus === 'mastered',
+      statusFactor: 0
+    };
+    if (!reviewDate) return result;
+    const daysUntilDue = dayDifference(asOfInfo.dateKey, reviewDate);
+    result.daysUntilDue = daysUntilDue;
+    result.due = daysUntilDue <= 0;
+    result.overdueDays = Math.max(0, -daysUntilDue);
+    let base;
+    if (daysUntilDue > 0) {
+      result.urgencyStatus = 'future';
+      base = numberValue(cfg.urgency.futureBase, 0.18) *
+        Math.exp(-daysUntilDue / Math.max(0.0001, numberValue(cfg.urgency.futureHalfLifeDays, 14)));
+    } else if (daysUntilDue === 0) {
+      result.urgencyStatus = 'due_today';
+      base = numberValue(cfg.urgency.dueToday, 0.45);
+    } else {
+      result.urgencyStatus = 'overdue';
+      base = Math.min(1, numberValue(cfg.urgency.overdueBase, 0.55) +
+        numberValue(cfg.urgency.overdueStep, 0.15) * Math.log1p(result.overdueDays));
+    }
+    const statusFactor = numberValue(cfg.urgency.statusFactor[reviewStatus], 0.7);
+    result.statusFactor = statusFactor;
+    result.urgency = round6(clamp(base * statusFactor));
+    return result;
+  }
+
+  function calculateConfidence(summary, evidenceComplete, config, globalOrphanEventCount) {
+    const cfg = config || DEFAULT_CONFIG;
+    const eventCount = Math.max(0, summary.eventCount);
+    const usableEventCount = Math.max(0, summary.usableEventCount);
+    const target = Math.max(1, numberValue(cfg.confidence.targetEventCount, 6));
+    const component = {
+      sourceCoverage: evidenceComplete ? 1 : numberValue(cfg.confidence.incompleteSourceCoverage, 0.25),
+      eventVolume: usableEventCount > 0 ? clamp(usableEventCount / target) : 0,
+      eventIdReliability: usableEventCount > 0 ? clamp(summary.usableReliableIdCount / usableEventCount) : 0,
+      timeReliability: usableEventCount > 0 ? clamp(summary.usableReliableTimeCount / usableEventCount) : 0,
+      sourceClarity: usableEventCount > 0 ? clamp(summary.usableKnownSourceCount / usableEventCount) : 0,
+      usableShare: eventCount > 0 ? clamp(usableEventCount / eventCount) : 0,
+      structuralCompleteness: usableEventCount > 0
+        ? clamp(1 - summary.structuralIssueEventCount / usableEventCount)
+        : 0
+    };
+    const weights = cfg.confidence.weights;
+    const base = clamp(
+      component.sourceCoverage * numberValue(weights.sourceCoverage, 0.25) +
+      component.eventVolume * numberValue(weights.eventVolume, 0.2) +
+      component.eventIdReliability * numberValue(weights.eventIdReliability, 0.15) +
+      component.timeReliability * numberValue(weights.timeReliability, 0.15) +
+      component.sourceClarity * numberValue(weights.sourceClarity, 0.1) +
+      component.usableShare * numberValue(weights.usableShare, 0.1) +
+      component.structuralCompleteness * numberValue(weights.structuralCompleteness, 0.05)
+    );
+    const volumeFactor = numberValue(cfg.confidence.volumeFactorFloor, 0.55) +
+      (1 - numberValue(cfg.confidence.volumeFactorFloor, 0.55)) * component.eventVolume;
+    const conflictPenalty = Math.min(
+      numberValue(cfg.confidence.maxConflictPenalty, 0.45),
+      Math.max(0, summary.conflictEventCount) * numberValue(cfg.confidence.conflictPenaltyPerEvent, 0.15)
+    );
+    const orphanPenalty = Math.min(
+      numberValue(cfg.confidence.maxOrphanPenalty, 0.15),
+      Math.max(0, numberValue(globalOrphanEventCount, 0)) *
+        numberValue(cfg.confidence.orphanPenaltyPerEvent, 0.03)
+    );
+    const confidence = clamp(base * volumeFactor * (1 - conflictPenalty) * (1 - orphanPenalty));
+    return {
+      confidence: round6(confidence),
+      components: {
+        sourceCoverage: round6(component.sourceCoverage),
+        eventVolume: round6(component.eventVolume),
+        eventIdReliability: round6(component.eventIdReliability),
+        timeReliability: round6(component.timeReliability),
+        sourceClarity: round6(component.sourceClarity),
+        usableShare: round6(component.usableShare),
+        structuralCompleteness: round6(component.structuralCompleteness),
+        base: round6(base),
+        volumeFactor: round6(volumeFactor),
+        conflictPenalty: round6(conflictPenalty),
+        orphanPenalty: round6(orphanPenalty)
+      }
+    };
+  }
+
+  function buildEvidenceFlags(summary, evidenceComplete) {
+    const flags = [];
+    if (!evidenceComplete) addUnique(flags, 'source_incomplete');
+    if (summary.conflictEventCount > 0) addUnique(flags, 'conflict_events');
+    if (summary.invalidEventCount > 0) addUnique(flags, 'invalid_events');
+    if (summary.usableEventCount === 0) addUnique(flags, 'no_valid_answer_evidence');
+    if (summary.sourceUnknownEventCount > 0) addUnique(flags, 'unknown_source_events');
+    if (summary.legacyEventCount > 0) addUnique(flags, 'legacy_events');
+    if (summary.unreliableTimeEventCount > 0) addUnique(flags, 'unreliable_time_events');
+    if (summary.fieldMissingEventCount > 0) addUnique(flags, 'missing_field_events');
+    if (summary.noteIdRemapPendingEventCount > 0) addUnique(flags, 'note_id_remap_pending');
+    if (summary.snapshotMismatchEventCount > 0) addUnique(flags, 'snapshot_mismatch_events');
+    if (summary.futureTimestampEventCount > 0) addUnique(flags, 'future_timestamp_events');
+    return flags;
+  }
+
+  function evidenceStatusFromSummary(summary, evidenceComplete, flags) {
+    if (!evidenceComplete) return 'incomplete';
+    if (summary.conflictEventCount > 0) return 'conflict';
+    if (summary.usableEventCount === 0 && summary.eventCount > 0) return 'incomplete';
+    if (summary.usableEventCount === 0) return 'baseline';
+    if (flags.length > 0) return 'partial';
+    return 'complete';
+  }
+
+  function buildReasons(summary, weaknessInfo, urgencyInfo, evidenceComplete, tier, baseline, config) {
+    const reasons = [];
+    const cfg = config || DEFAULT_CONFIG;
+    const recentDays = numberValue(cfg.evidence.recentWindowDays, 30);
+    const formal = summary.sources.formal_review;
+    const daily = summary.sources.daily_quiz;
+    const retry = summary.sources.wrong_retry;
+    const add = function (value) { addUnique(reasons, value); };
+
+    if (formal.wrongCount > 0) {
+      if (formal.recentWrongCount >= 2) {
+        add('近 ' + recentDays + ' 天内有 ' + formal.recentWrongCount + ' 次正式复习答错');
+      } else if (formal.lastResult === false) {
+        add('最近一次正式复习答错');
+      } else if (formal.recentWrongCount === 1) {
+        add('近 ' + recentDays + ' 天内有 1 次正式复习答错');
+      } else if (formal.reliableTimeCount === 0) {
+        add('存在时间不可靠的正式复习错误记录');
+      } else {
+        add('存在历史正式复习错误，影响已随时间衰减');
+      }
+    }
+    if (daily.wrongCount > 0) {
+      if (daily.recentWrongCount >= 2) {
+        add('近期每日选择题答错 ' + daily.recentWrongCount + ' 次');
+      } else if (daily.lastResult === false) {
+        add('最近一次每日选择题答错');
+      } else if (daily.recentWrongCount === 1) {
+        add('近 ' + recentDays + ' 天内有 1 次每日选择题答错');
+      } else if (daily.reliableTimeCount === 0) {
+        add('存在时间不可靠的每日选择题错误记录');
+      } else {
+        add('存在历史每日选择题错误，影响已随时间衰减');
+      }
+    }
+    if (retry.wrongCount > 0) add('独立错题重练中仍出现错误');
+    if (summary.hasErrorEvidence && summary.recentCorrectCount > 0) {
+      add('已有错误历史，但近期正确表现正在改善');
+    }
+
+    if (urgencyInfo.reviewDateValid) {
+      if (urgencyInfo.mastered) {
+        if (urgencyInfo.due) add('知识状态为已掌握，旧复习日期不用于提高紧迫度');
+      } else if (urgencyInfo.overdueDays > 0) {
+        add('正式复习已逾期 ' + urgencyInfo.overdueDays + ' 天');
+      } else if (urgencyInfo.due) {
+        add('正式复习今天到期');
+      }
+    } else {
+      add('复习日期缺失或无法识别，未计算到期紧迫度');
+    }
+
+    if (urgencyInfo.reviewStatus === 'mastered') {
+      if (summary.hasErrorEvidence) add('知识状态为已掌握，但仍有可计入的错误答题证据');
+    } else if (urgencyInfo.reviewStatus === 'unmastered') {
+      add('知识状态为未掌握');
+    } else if (urgencyInfo.reviewStatus === 'needs_review') {
+      add('知识状态为需要巩固');
+    } else {
+      add('复习状态缺失或无法识别');
+    }
+
+    if (baseline) add('缺少足够答题记录，待建立基线');
+    if (!summary.hasErrorEvidence && evidenceComplete && summary.conflictEventCount === 0 && tier === 2) {
+      add('未检测到已计入的错误答题证据');
+    }
+    if (!evidenceComplete) add('部分答题来源暂时无法读取，证据不完整');
+    if (summary.conflictEventCount > 0) add('存在冲突答题事件，未作为确定结果计入');
+    if (summary.invalidEventCount > 0) add('存在无法识别或缺少关键字段的答题事件，未计入');
+    if (summary.sourceUnknownEventCount > 0) {
+      if (summary.sources.unknown.wrongCount > 0) add('存在来源无法识别的错误答题事件，未归入正式复习');
+      else add('存在来源无法识别的答题事件，未归入正式复习');
+    }
+    if (summary.legacyEventCount > 0) add('存在缺少 eventId 的答题事件，按低置信度历史证据处理');
+    if (summary.unreliableTimeEventCount > 0) add('存在时间不可靠的答题事件，未用于时间先后判断');
+    if (summary.fieldMissingEventCount > 0) add('存在缺少知识维度的答题事件，置信度降低');
+    if (summary.noteIdRemapPendingEventCount > 0) add('存在 noteId 重映射待确认的答题事件');
+    if (summary.snapshotMismatchEventCount > 0) add('存在题目快照与题目不匹配的答题事件，已忽略快照关联');
+    if (summary.futureTimestampEventCount > 0) add('存在晚于计算基准时间的答题事件，未用于时间顺序判断');
+    if (summary.usableEventCount > 0 && weaknessInfo.weakness < 0.000001 && tier !== 1 && tier !== 2) {
+      add('存在答题记录，但当前没有达到阈值的薄弱证据');
+    }
+    return reasons;
+  }
+
+  function buildNotRecommendedReasons(summary, weaknessInfo, urgencyInfo, evidenceComplete) {
+    const reasons = [];
+    const add = function (value) { addUnique(reasons, value); };
+    if (urgencyInfo.mastered) add('知识状态为已掌握，且未检测到达到阈值的薄弱证据');
+    else add('正式复习未到期，且未检测到达到阈值的薄弱证据');
+    if (summary.hasErrorEvidence) add('存在历史错误记录，但当前薄弱度低于推荐阈值');
+    if (!evidenceComplete) add('部分答题来源暂时无法读取，证据不完整');
+    if (summary.conflictEventCount > 0) add('存在冲突答题事件，未作为确定结果计入');
+    if (summary.usableEventCount === 0) add('缺少足够答题记录，待建立基线');
+    if (urgencyInfo.urgencyStatus === 'invalid' || urgencyInfo.urgencyStatus === 'missing') {
+      add('复习日期缺失或无法识别，未计算到期紧迫度');
+    }
+    return reasons;
+  }
+
+  function rankingScore(tier, weakness, urgency, confidence, baseline, config) {
+    const cfg = config || DEFAULT_CONFIG;
+    const baseScale = Math.max(0, numberValue(cfg.ranking.confidenceScaleBase, 0.75));
+    const confidenceScale = baseScale + (1 - baseScale) * confidence;
+    let base;
+    if (tier === TIER.WEAK_EVIDENCE) {
+      const w = cfg.ranking.tier1;
+      base = numberValue(w.weakness, 0.65) * weakness +
+        numberValue(w.urgency, 0.25) * urgency +
+        numberValue(w.confidence, 0.1) * confidence;
+    } else if (tier === TIER.REVIEW_DUE) {
+      const w = cfg.ranking.tier2;
+      base = numberValue(w.urgency, 0.8) * urgency + numberValue(w.confidence, 0.2) * confidence;
+    } else {
+      const w = cfg.ranking.tier3;
+      base = numberValue(w.urgency, 0.45) * urgency +
+        numberValue(w.confidence, 0.25) * confidence +
+        numberValue(w.baselineNeed, 0.3) * (baseline ? 1 : 0);
+    }
+    return round6(clamp(base * confidenceScale));
+  }
+
+  function rankLearningPriorities(candidates) {
+    return (Array.isArray(candidates) ? candidates : []).slice().sort(function (left, right) {
+      if (left.tier !== right.tier) return left.tier - right.tier;
+      if (left.rankingScore !== right.rankingScore) return right.rankingScore - left.rankingScore;
+      if (left.urgency !== right.urgency) return right.urgency - left.urgency;
+      if (left.weakness !== right.weakness) return right.weakness - left.weakness;
+      if (left.confidence !== right.confidence) return right.confidence - left.confidence;
+      return lexicalCompare(left.noteId, right.noteId);
+    });
+  }
+
+  function evidenceDiagnosticsSummary(evidence) {
+    const diagnostics = evidence.diagnostics || {};
+    return {
+      totalEvents: numberValue(diagnostics.totalEvents, 0),
+      rawEvents: numberValue(diagnostics.rawEvents, 0),
+      deduplicatedEvents: numberValue(diagnostics.deduplicatedEvents, 0),
+      legacyEvents: numberValue(diagnostics.legacyEvents, 0),
+      unreliableTimeEvents: numberValue(diagnostics.unreliableTimeEvents, 0),
+      conflictedEvents: numberValue(diagnostics.conflictedEvents, 0),
+      orphanedEvents: numberValue(diagnostics.orphanedEvents, 0),
+      invalidEvents: numberValue(diagnostics.invalidEvents, 0),
+      sourceCounts: copyConfigValue(diagnostics.sourceCounts || {}),
+      sourceStatus: copyConfigValue(diagnostics.sourceStatus || {}),
+      readErrors: copyConfigValue(diagnostics.readErrors || []),
+      notesAvailable: diagnostics.notesAvailable === true,
+      complete: diagnostics.complete === true
+    };
+  }
+
+  function createResultDiagnostics(evidence, asOfInfo, asOfSource, notesAvailable) {
+    return {
+      asOf: asOfInfo.dateKey,
+      asOfTimestamp: new Date(asOfInfo.ms).toISOString(),
+      asOfSource: asOfSource || 'provided',
+      notesAvailable: notesAvailable !== false,
+      evidenceComplete: Boolean(evidence.diagnostics && evidence.diagnostics.complete),
+      complete: notesAvailable !== false && Boolean(evidence.diagnostics && evidence.diagnostics.complete),
+      evidence: evidenceDiagnosticsSummary(evidence)
+    };
+  }
+
+  function buildLearningPriority(input) {
+    const options = input || {};
+    if (!options.evidenceIndex || !Array.isArray(options.evidenceIndex.events)) {
+      throw new Error('buildLearningPriority 需要 5A evidenceIndex');
+    }
+    const evidence = options.evidenceIndex;
+    const asOfInfo = parseAsOf(options.asOf);
+    if (!asOfInfo) throw new Error('buildLearningPriority 需要有效的 asOf');
+    const config = mergeConfig(DEFAULT_CONFIG, options.config);
+    const notes = Array.isArray(options.notes) ? options.notes : [];
+    const notesAvailable = options.notesAvailable !== false;
+    const evidenceComplete = Boolean(evidence.diagnostics && evidence.diagnostics.complete);
+    const diagnostics = createResultDiagnostics(evidence, asOfInfo, options.asOfSource, notesAvailable);
+    diagnostics.totalNotes = notes.length;
+    diagnostics.evaluatedNoteCount = 0;
+    diagnostics.candidateCount = 0;
+    diagnostics.excludedCount = 0;
+    diagnostics.notRecommendedCount = 0;
+    diagnostics.tierCounts = { 1: 0, 2: 0, 3: 0 };
+    diagnostics.orphanEventCount = 0;
+    diagnostics.missingNoteIdEventCount = 0;
+
+    if (!notesAvailable) {
+      diagnostics.complete = false;
+      diagnostics.unavailableReason = '知识主数据不可用，无法生成候选知识列表';
+      return { candidates: [], excluded: [], notRecommended: [], diagnostics: diagnostics };
+    }
+
+    const noteIdCounts = {};
+    notes.forEach(function (note) {
+      if (!isObject(note)) return;
+      const noteId = trimmed(note.id);
+      if (!noteId) return;
+      noteIdCounts[noteId] = (noteIdCounts[noteId] || 0) + 1;
+    });
+    const allNoteIds = {};
+    Object.keys(noteIdCounts).forEach(function (noteId) { allNoteIds[noteId] = true; });
+
+    const excluded = [];
+    const activeNotes = [];
+    notes.forEach(function (note, index) {
+      if (!isObject(note)) {
+        excluded.push({ noteId: '', noteIndex: index, reasons: ['知识对象无效，无法参与推荐'] });
+        return;
+      }
+      const noteId = trimmed(note.id);
+      if (!noteId) {
+        excluded.push({ noteId: '', noteIndex: index, reasons: ['缺少有效知识 ID，无法参与推荐'] });
+        return;
+      }
+      if (noteIdCounts[noteId] > 1) {
+        excluded.push({ noteId: noteId, noteIndex: index, reasons: ['知识 ID 重复，无法确定唯一知识'] });
+        return;
+      }
+      if (note.status === 'draft') {
+        excluded.push({ noteId: noteId, noteIndex: index, reasons: ['草稿知识不参与复习推荐'] });
+        return;
+      }
+      activeNotes.push(note);
+    });
+
+    const orphanCounts = {};
+    evidence.events.forEach(function (event) {
+      if (!isObject(event)) return;
+      const noteId = trimmed(event.noteId);
+      if (!noteId) {
+        diagnostics.missingNoteIdEventCount += 1;
+        return;
+      }
+      if (!allNoteIds[noteId]) orphanCounts[noteId] = (orphanCounts[noteId] || 0) + 1;
+    });
+    Object.keys(orphanCounts).sort(lexicalCompare).forEach(function (noteId) {
+      diagnostics.orphanEventCount += orphanCounts[noteId];
+      excluded.push({
+        noteId: noteId,
+        reasons: ['知识已删除，仅保留历史答题事件'],
+        eventCount: orphanCounts[noteId]
+      });
+    });
+    if (diagnostics.missingNoteIdEventCount > 0) {
+      excluded.push({
+        noteId: '',
+        reasons: ['答题事件缺少有效 noteId，无法归入知识'],
+        eventCount: diagnostics.missingNoteIdEventCount
+      });
+    }
+
+    const candidates = [];
+    const notRecommended = [];
+    activeNotes.forEach(function (note) {
+      diagnostics.evaluatedNoteCount += 1;
+      const noteId = trimmed(note.id);
+      const events = Array.isArray(evidence.byNoteId && evidence.byNoteId[noteId])
+        ? evidence.byNoteId[noteId]
+        : [];
+      const summary = summarizeNoteEvents(noteId, events, asOfInfo, config);
+      const weaknessInfo = calculateWeakness(summary, note, config);
+      const urgencyInfo = calculateUrgency(note, asOfInfo, config);
+      const confidenceInfo = calculateConfidence(summary, evidenceComplete, config, diagnostics.orphanEventCount);
+      const baseline = summary.usableEventCount < Math.max(0, numberValue(config.evidence.baselineMinimumEvents, 1));
+      const weakEvidence = summary.hasErrorEvidence &&
+        weaknessInfo.weakness >= Math.max(0, numberValue(config.evidence.tier1MinimumWeakness, 0.02));
+      const mastered = urgencyInfo.reviewStatus === 'mastered';
+      let tier = null;
+      if (weakEvidence) tier = TIER.WEAK_EVIDENCE;
+      else if (!mastered && baseline) tier = TIER.BASELINE_PENDING;
+      else if (!mastered && urgencyInfo.due) tier = TIER.REVIEW_DUE;
+
+      const evidenceFlags = buildEvidenceFlags(summary, evidenceComplete);
+      const evidenceStatus = evidenceStatusFromSummary(summary, evidenceComplete, evidenceFlags);
+      const reviewInfo = {
+        reviewStatus: urgencyInfo.reviewStatus,
+        reviewStatusKnown: urgencyInfo.reviewStatusKnown,
+        reviewDate: urgencyInfo.reviewDate,
+        reviewDateValid: urgencyInfo.reviewDateValid,
+        due: urgencyInfo.due,
+        overdueDays: urgencyInfo.overdueDays,
+        daysUntilDue: urgencyInfo.daysUntilDue,
+        urgencyStatus: urgencyInfo.urgencyStatus,
+        mastered: urgencyInfo.mastered
+      };
+      const evidenceSummary = {
+        eventCount: summary.eventCount,
+        usableEventCount: summary.usableEventCount,
+        skippedEventCount: summary.skippedEventCount,
+        conflictEventCount: summary.conflictEventCount,
+        invalidEventCount: summary.invalidEventCount,
+        sourceUnknownEventCount: summary.sourceUnknownEventCount,
+        legacyEventCount: summary.legacyEventCount,
+        unreliableTimeEventCount: summary.unreliableTimeEventCount,
+        futureTimestampEventCount: summary.futureTimestampEventCount,
+        fieldMissingEventCount: summary.fieldMissingEventCount,
+        noteIdRemapPendingEventCount: summary.noteIdRemapPendingEventCount,
+        snapshotMismatchEventCount: summary.snapshotMismatchEventCount,
+        usableReliableIdCount: summary.usableReliableIdCount,
+        usableReliableTimeCount: summary.usableReliableTimeCount,
+        usableKnownSourceCount: summary.usableKnownSourceCount,
+        structuralIssueEventCount: summary.structuralIssueEventCount,
+        recentCorrectCount: summary.recentCorrectCount,
+        recentWrongCount: summary.recentWrongCount,
+        hasErrorEvidence: summary.hasErrorEvidence,
+        sources: summary.sources,
+        retrySessionStatusCounts: summary.retrySessionStatusCounts,
+        weighted: weaknessInfo,
+        globalOrphanEventCount: diagnostics.orphanEventCount,
+        confidenceComponents: confidenceInfo.components,
+        review: reviewInfo
+      };
+
+      if (tier === null) {
+        notRecommended.push({
+          noteId: noteId,
+          tier: null,
+          reasons: buildNotRecommendedReasons(summary, weaknessInfo, urgencyInfo, evidenceComplete),
+          evidenceStatus: evidenceStatus,
+          evidenceFlags: evidenceFlags,
+          baseline: baseline,
+          reviewStatus: urgencyInfo.reviewStatus,
+          reviewDate: urgencyInfo.reviewDate,
+          due: urgencyInfo.due,
+          overdueDays: urgencyInfo.overdueDays
+        });
+        return;
+      }
+
+      const meta = TIER_META[tier];
+      const candidate = {
+        noteId: noteId,
+        tier: tier,
+        tierKey: meta.key,
+        tierLabel: meta.label,
+        weakness: weaknessInfo.weakness,
+        urgency: urgencyInfo.urgency,
+        confidence: confidenceInfo.confidence,
+        rankingScore: rankingScore(tier, weaknessInfo.weakness, urgencyInfo.urgency, confidenceInfo.confidence, baseline, config),
+        reasons: buildReasons(summary, weaknessInfo, urgencyInfo, evidenceComplete, tier, baseline, config),
+        evidenceSummary: evidenceSummary,
+        evidenceStatus: evidenceStatus,
+        evidenceFlags: evidenceFlags,
+        baseline: baseline,
+        reviewStatus: urgencyInfo.reviewStatus,
+        reviewDate: urgencyInfo.reviewDate,
+        due: urgencyInfo.due,
+        overdueDays: urgencyInfo.overdueDays
+      };
+      candidates.push(candidate);
+    });
+
+    const rankedCandidates = rankLearningPriorities(candidates);
+    excluded.sort(function (left, right) {
+      const byNoteId = lexicalCompare(left.noteId, right.noteId);
+      if (byNoteId !== 0) return byNoteId;
+      return numberValue(left.noteIndex, -1) - numberValue(right.noteIndex, -1);
+    });
+    notRecommended.sort(function (left, right) {
+      return lexicalCompare(left.noteId, right.noteId);
+    });
+
+    diagnostics.candidateCount = rankedCandidates.length;
+    diagnostics.excludedCount = excluded.length;
+    diagnostics.notRecommendedCount = notRecommended.length;
+    diagnostics.tierCounts = { 1: 0, 2: 0, 3: 0 };
+    rankedCandidates.forEach(function (candidate) {
+      diagnostics.tierCounts[candidate.tier] += 1;
+    });
+    return { candidates: rankedCandidates, excluded: excluded, notRecommended: notRecommended, diagnostics: diagnostics };
+  }
+
+  function buildFromSourceState(sourceState, options) {
+    const opts = options || {};
+    const state = sourceState || LearningEvidence.readSources();
+    const evidenceIndex = LearningEvidence.buildFromSources(state);
+    const notesAvailable = Boolean(state.main && state.main.ok && state.main.notesAvailable);
+    const notes = notesAvailable ? state.main.value.notes : [];
+    const result = buildLearningPriority({
+      notes: notes,
+      notesAvailable: notesAvailable,
+      evidenceIndex: evidenceIndex,
+      asOf: opts.asOf,
+      asOfSource: opts.asOfSource,
+      config: opts.config
+    });
+    return result;
+  }
+
+  const api = {
+    TIER: TIER,
+    TIER_META: TIER_META,
+    DEFAULT_CONFIG: DEFAULT_CONFIG,
+    parseAsOf: parseAsOf,
+    summarizeNoteEvents: summarizeNoteEvents,
+    calculateWeakness: calculateWeakness,
+    calculateUrgency: calculateUrgency,
+    calculateConfidence: calculateConfidence,
+    rankLearningPriorities: rankLearningPriorities,
+    buildLearningPriority: buildLearningPriority,
+    buildFromSourceState: buildFromSourceState
+  };
+  if (typeof globalThis !== 'undefined') globalThis.PKMLearningPriority = api;
+  return api;
+})();
+
+function buildLearningPriorityRecommendations(options) {
+  const opts = options || {};
+  const asOfProvided = opts.asOf !== undefined && opts.asOf !== null && opts.asOf !== '';
+  const asOf = asOfProvided ? opts.asOf : DB.todayKey();
+  const asOfSource = asOfProvided ? 'provided' : 'current-local-date';
+
+  if (opts.evidenceIndex) {
+    const notesAvailable = opts.notesAvailable !== undefined
+      ? opts.notesAvailable !== false
+      : Boolean(opts.evidenceIndex.diagnostics && opts.evidenceIndex.diagnostics.notesAvailable);
+    return LearningPriority.buildLearningPriority({
+      notes: Array.isArray(opts.notes) ? opts.notes : [],
+      notesAvailable: notesAvailable,
+      evidenceIndex: opts.evidenceIndex,
+      asOf: asOf,
+      asOfSource: asOfSource,
+      config: opts.config
+    });
+  }
+
+  const result = LearningPriority.buildFromSourceState(opts.sourceState || null, {
+    asOf: asOf,
+    asOfSource: asOfSource,
+    config: opts.config
+  });
+  return result;
+}
+
 // 清空本地数据
 function resetAll() {
   DB.save(DB.blank());
