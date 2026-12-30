@@ -2462,6 +2462,54 @@ textarea {
   font-size: 11px;
   color: #ffffff;
 }
+#view-review #today-review-overview .today-overview__summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+#view-review #today-review-overview .today-overview__summary-text {
+  min-width: 0;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+#view-review #today-review-overview .today-overview__summary-text strong {
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+#view-review #today-review-overview .today-overview__percent {
+  margin-left: auto;
+  color: #ffffff;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+#view-review #today-review-overview .quiz-progress {
+  margin-top: 8px;
+}
+#view-review #today-review-overview .today-overview__stats {
+  margin-top: 12px;
+}
+#view-review #today-review-overview .today-overview__status {
+  font-weight: 700;
+}
+#view-review #today-review-overview .today-overview__unavailable {
+  margin-top: 12px;
+  padding: 15px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 12.5px;
+  line-height: 1.55;
+  text-align: center;
+}
 #view-review .quiz-stats {
   display: flex;
   gap: 6px;

@@ -1,4 +1,68 @@
 // PKM 网页版 - 主逻辑（复刻微信小程序页面：首页/知识库/复习中心/我的/答题/编辑/详情/备份/帮助）
+// 第六期 6A：今日复习总览只读计算。只校验当天 dailyTask，不修复、不写入、不创建任务。
+const TodayReviewOverview = (function () {
+  function isNonEmptyString(value) {
+    return typeof value === 'string' && value.trim() !== '';
+  }
+
+  function hasDuplicateIds(ids) {
+    const seen = Object.create(null);
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      if (seen[id]) return true;
+      seen[id] = true;
+    }
+    return false;
+  }
+
+  function unavailable(reason) {
+    return { ok: false, reason: reason };
+  }
+
+  function build(task, options) {
+    const today = options && options.today;
+    if (!task || typeof task !== 'object' || Array.isArray(task)) {
+      return unavailable('missing_task');
+    }
+    if (!isNonEmptyString(today) || task.date !== today) {
+      return unavailable('date_mismatch');
+    }
+    if (!Array.isArray(task.noteIds) || !Array.isArray(task.completedIds)) {
+      return unavailable('invalid_ids');
+    }
+    if (task.noteIds.some(function (id) { return !isNonEmptyString(id); }) ||
+        task.completedIds.some(function (id) { return !isNonEmptyString(id); })) {
+      return unavailable('invalid_ids');
+    }
+    if (hasDuplicateIds(task.noteIds)) {
+      return unavailable('duplicate_note_ids');
+    }
+    if (hasDuplicateIds(task.completedIds)) {
+      return unavailable('duplicate_completed_ids');
+    }
+
+    const total = task.noteIds.length;
+    const completed = task.completedIds.length;
+    if (completed > total) {
+      return unavailable('completed_exceeds_total');
+    }
+    if (task.completedIds.some(function (id) { return task.noteIds.indexOf(id) < 0; })) {
+      return unavailable('completed_not_in_task');
+    }
+
+    return {
+      ok: true,
+      total: total,
+      completed: completed,
+      remaining: total - completed,
+      percent: total ? Math.round(completed * 100 / total) : 0,
+      status: total === 0 ? 'empty' : (completed === total ? 'completed' : 'in_progress')
+    };
+  }
+
+  return { build: build };
+})();
+
 (function () {
   const app = document.getElementById('app');
 
@@ -1535,15 +1599,51 @@
     }
   }
 
+  function todayReviewOverviewHTML(overview, overdueTotal, dailyCount) {
+    const limit = Number(dailyCount) || DEFAULT_DAILY_COUNT;
+    const header = '<div class="quiz-hero__top"><div>' +
+      '<div class="quiz-hero__title">今日复习总览</div></div>' +
+      '<div class="quiz-hero__setting" data-action="open-settings">题量上限 ' + esc(limit) + '</div></div>';
+    if (!overview || !overview.ok) {
+      return '<div class="quiz-hero" id="today-review-overview" data-today-overview-status="unavailable">' +
+        header +
+        '<div class="today-overview__unavailable" role="status">今日任务数据暂不可用</div>' +
+        '</div>';
+    }
+    const statusText = overview.status === 'empty'
+      ? '今日暂无复习安排'
+      : (overview.status === 'completed' ? '今日任务已完成' : '今日任务进行中');
+    return '<div class="quiz-hero" id="today-review-overview" data-today-overview-status="' + esc(overview.status) + '">' +
+      header +
+      '<div class="today-overview__summary">' +
+        '<div class="today-overview__summary-text">已完成 <strong>' + overview.completed + '</strong> / 今日待复习 <strong>' + overview.total + '</strong></div>' +
+        '<div class="today-overview__percent">' + overview.percent + '%</div>' +
+      '</div>' +
+      '<div class="quiz-progress" role="progressbar" aria-label="今日任务完成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + overview.percent + '">' +
+        '<div class="quiz-progress__bar" style="width:' + overview.percent + '%;"></div>' +
+      '</div>' +
+      '<div class="quiz-stats today-overview__stats">' +
+        '<div class="quiz-stat"><div class="quiz-stat__value">' + overview.total + '</div><div class="quiz-stat__label">今日待复习</div></div>' +
+        '<div class="quiz-stat"><div class="quiz-stat__value">' + overview.completed + '</div><div class="quiz-stat__label">已完成</div></div>' +
+        '<div class="quiz-stat"><div class="quiz-stat__value">' + overview.remaining + '</div><div class="quiz-stat__label">剩余</div></div>' +
+        '<div class="quiz-stat"><div class="quiz-stat__value">' + (Number(overdueTotal) || 0) + '</div><div class="quiz-stat__label">另计逾期</div></div>' +
+      '</div>' +
+      '<div class="quiz-hero__foot"><span class="today-overview__status">' + statusText + '</span></div>' +
+      '</div>';
+  }
+
   function renderReview() {
     const task = ensureDailyTask();
     const daily = dailyView(task);
     const dailyQuizRecord = ensureDailyQuiz();
     const dailyCount = Number(getSettings().dailyCount) || DEFAULT_DAILY_COUNT;
+    const overview = TodayReviewOverview.build(task, { today: todayKey() });
     const poolAll = reviewPracticePool(state.review.domainId);
     const wrongView = buildWrongBookView();
     const wrongCount = wrongView.counts.unresolved;
-    const overdueCount = overdueNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
+    const overdueAll = overdueNotes();
+    const overdueCount = overdueAll.filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
+    const overdueTotal = overdueAll.length;
     const masteredCount = masteredNotes().filter(function (n) { return !state.review.domainId || n.categoryId === state.review.domainId; }).length;
     const pendingRelationCount = pendingRelationRows().length;
     const tab = state.review.tab;
@@ -1555,7 +1655,6 @@
       { value: 'overdue', label: '逾期' },
       { value: 'mastered', label: '已掌握' }
     ];
-    const dailyPercent = daily.total ? Math.round(daily.completedCount * 100 / daily.total) : 0;
     const items = (tab !== 'practice' && tab !== 'wrong') ? buildReviewItems(tab, task, daily) : [];
 
     const domainChips = [{ id: '', name: '全部' }].concat(DOMAINS).map(function (d) {
@@ -1564,7 +1663,8 @@
     }).join('');
     const tabHtml = tabs.map(function (t) {
       const c = counts[t.value] || 0;
-      return '<div class="tab-item' + (t.value === tab ? ' is-active' : '') + '" data-action="review-tab" data-tab="' + t.value + '">' +
+      const ariaLabel = t.value === 'wrong' ? ' aria-label="错题本 ' + c + ' 题"' : '';
+      return '<div class="tab-item' + (t.value === tab ? ' is-active' : '') + '" data-action="review-tab" data-tab="' + t.value + '"' + ariaLabel + '>' +
         '<span>' + esc(t.label) + '</span>' + (c ? '<span class="tab-count">' + c + '</span>' : '') + '</div>';
     }).join('');
 
@@ -1634,19 +1734,7 @@
       pageHeader('复习中心') +
       '<div class="page-content page-with-tabbar review-page">' +
       reviewModulesHTML() +
-      '<div class="quiz-hero"><div class="quiz-hero__top"><div>' +
-      '<div class="quiz-hero__eyebrow">今日复习</div>' +
-      '<div class="quiz-hero__title">' + (daily.status === 'completed' ? '今日任务已完成' : '每日选择题练习') + '</div></div>' +
-      '<div class="quiz-hero__setting" data-action="open-settings">今日 ' + daily.total + ' 题 / 上限 ' + dailyCount + ' 题</div></div>' +
-      '<div class="quiz-stats">' +
-      '<div class="quiz-stat"><div class="quiz-stat__value">' + daily.remaining + '</div><div class="quiz-stat__label">待完成</div></div>' +
-      '<div class="quiz-stat"><div class="quiz-stat__value">' + daily.total + '</div><div class="quiz-stat__label">待答题</div></div>' +
-      '<div class="quiz-stat"><div class="quiz-stat__value">' + daily.completedCount + '</div><div class="quiz-stat__label">已完成</div></div>' +
-      '<div class="quiz-stat"><div class="quiz-stat__value">' + daily.stats.incorrect + '</div><div class="quiz-stat__label">错题</div></div>' +
-      '</div>' +
-      '<div class="quiz-progress"><div class="quiz-progress__bar" style="width:' + dailyPercent + '%;"></div></div>' +
-      '<div class="quiz-hero__foot"><span>正确率 ' + daily.accuracy + '%</span><span>错题本 ' + wrongCount + ' 题</span>' + (daily.status === 'completed' ? '<span>今日已完成</span>' : '') + '</div>' +
-      '</div>' +
+      todayReviewOverviewHTML(overview, overdueTotal, dailyCount) +
       priorityReviewHTML() +
       dailyQuizCardHTML(dailyQuizRecord) +
       doubaoCardHTML() +
