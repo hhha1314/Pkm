@@ -86,11 +86,13 @@ const TodayReviewOverview = (function () {
     briefReview: { tab: 'review', index: 0 },
     qa: { filterNoteId: '', formOpen: false, editingId: '', formNoteId: '' },
     relation: { editorOpen: false, editingOtherId: '' },
+    network: { centerId: '', selectedNodeId: '', selectedEdgeIndex: -1, selectedEdgeKey: '', depth: 1, domainId: '' },
     dailyQuiz: null,
     answer: null,
     retry: { view: '', sessionId: '', resultSessionId: '' },
     edit: null,
     detail: { reviewOpen: false, customOpen: false, customDate: '', moreOpen: false, viewMode: 'full', briefEditorOpen: false },
+    manualCopy: { open: false, text: '' },
     backup: { helpOpen: false },
     help: { openFaq: -1 }
   };
@@ -98,6 +100,12 @@ const TodayReviewOverview = (function () {
   let composing = false;
   // 5C：推荐结果只在当前页面生命周期内缓存，浏览器刷新后重新计算。
   let priorityRecommendationsCache = null;
+  // 7B-2B-R：图谱页面生命周期和尺寸同步状态。
+let networkView = null;
+let networkResizeObserver = null;
+let networkResizeFallback = null;
+let networkLabelMeasureContext = null;
+let networkLabelMeasureFailed = false;
 
   // ---------------- 基础工具 ----------------
   function esc(v) {
@@ -198,8 +206,11 @@ const TodayReviewOverview = (function () {
   function qsAll(sel) { return Array.from(app.querySelectorAll(sel)); }
 
   // ---------------- 笔记/统计辅助 ----------------
-  function allNotes() { return listNotes(); }
-  function publishedNotes() { return listNotes().filter(function (n) { return n.status !== 'draft'; }); }
+  function isNoteRecord(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+  function allNotes() { return listNotes().filter(isNoteRecord); }
+  function publishedNotes() { return allNotes().filter(function (n) { return n.status !== 'draft'; }); }
   function dueNotes() {
     const today = todayKey();
     return publishedNotes().filter(function (n) {
@@ -226,6 +237,139 @@ const TodayReviewOverview = (function () {
       if (String(note[keys[i]] || '').trim()) return note[keys[i]];
     }
     return '';
+  }
+  // ---------------- 第八期 8A：每日知识探索 ----------------
+  function dailyExplorationIsPlainObject(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    try {
+      const proto = Object.getPrototypeOf(value);
+      return proto === Object.prototype || proto === null;
+    } catch (e) {
+      return false;
+    }
+  }
+  function dailyExplorationText(value) {
+    return typeof value === 'string' && value.trim() !== '';
+  }
+  function dailyExplorationHasContent(note) {
+    if (dailyExplorationText(note.sourceText)) return true;
+    for (let i = 0; i < DIMENSION_KEYS.length; i += 1) {
+      if (dailyExplorationText(note[DIMENSION_KEYS[i]])) return true;
+    }
+    if (dailyExplorationIsPlainObject(note.brief)) {
+      for (let i = 0; i < BRIEF_KEYS_WEB.length; i += 1) {
+        if (dailyExplorationText(note.brief[BRIEF_KEYS_WEB[i]])) return true;
+      }
+    }
+    return false;
+  }
+  function dailyExplorationCandidates() {
+    const notes = listNotes();
+    if (!Array.isArray(notes)) return [];
+    const seen = new Set();
+    const candidates = [];
+    notes.forEach(function (note) {
+      try {
+        if (!dailyExplorationIsPlainObject(note)) return;
+        if (typeof note.id !== 'string' || note.id.trim() === '') return;
+        if (seen.has(note.id)) return;
+        if (typeof note.title !== 'string' || note.title.trim() === '') return;
+        if (note.status !== 'published') return;
+        if (!dailyExplorationHasContent(note)) return;
+        seen.add(note.id);
+        candidates.push(note);
+      } catch (e) {
+        // 单条异常知识不能阻断首页其余内容。
+      }
+    });
+    return candidates;
+  }
+  function dailyExplorationReviewCount(note) {
+    try {
+      return Number(note.reviewCount);
+    } catch (e) {
+      return NaN;
+    }
+  }
+  function dailyExplorationCompare(left, right) {
+    const leftFilled = noteFilledCount(left);
+    const rightFilled = noteFilledCount(right);
+    if (leftFilled !== rightFilled) return leftFilled - rightFilled;
+    const leftCreated = String(left.createdAt || '');
+    const rightCreated = String(right.createdAt || '');
+    if (leftCreated < rightCreated) return -1;
+    if (leftCreated > rightCreated) return 1;
+    const leftId = String(left.id);
+    const rightId = String(right.id);
+    if (leftId < rightId) return -1;
+    if (leftId > rightId) return 1;
+    return 0;
+  }
+  function dailyExplorationDayIndex(dateKey) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || ''));
+    if (!match) return 0;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (date.getUTCFullYear() !== year ||
+        date.getUTCMonth() !== month - 1 ||
+        date.getUTCDate() !== day) {
+      return 0;
+    }
+    return Math.round((date.getTime() - Date.UTC(2000, 0, 1)) / 86400000);
+  }
+  function dailyExplorationPick() {
+    const candidates = dailyExplorationCandidates();
+    if (!candidates.length) return null;
+    const primary = candidates.filter(function (note) {
+      return dailyExplorationReviewCount(note) === 0 && !note.lastReviewedAt;
+    });
+    const pool = (primary.length ? primary : candidates).slice();
+    pool.sort(dailyExplorationCompare);
+    const dayIndex = dailyExplorationDayIndex(DB.todayKey());
+    const index = ((dayIndex % pool.length) + pool.length) % pool.length;
+    return pool[index];
+  }
+  function dailyExplorationSummary(note) {
+    let summary = noteSummary(note);
+    if (!dailyExplorationText(summary) && dailyExplorationIsPlainObject(note.brief)) {
+      const keys = ['summary'].concat(BRIEF_KEYS_WEB);
+      for (let i = 0; i < keys.length; i += 1) {
+        if (dailyExplorationText(note.brief[keys[i]])) {
+          summary = note.brief[keys[i]];
+          break;
+        }
+      }
+    }
+    return dailyExplorationText(summary) ? truncate(String(summary).trim(), 96) : '点击查看这条知识';
+  }
+  function dailyExplorationCardHTML() {
+    const picked = dailyExplorationPick();
+    const head = '<div class="section-head"><div>' +
+      '<div class="section-title">今日知识探索</div>' +
+      '<div class="section-subtitle">每天重新认识一条知识</div>' +
+      '</div></div>';
+    if (!picked) {
+      return '<div class="section daily-exploration-section">' + head +
+        '<div class="daily-exploration-empty card">' +
+        '<div class="daily-exploration-empty__title">暂无可探索的知识</div>' +
+        '<div class="daily-exploration-empty__desc">添加或完善知识后，每日探索将在这里为你推荐内容。</div>' +
+        '<button type="button" class="daily-exploration-empty__action" data-action="go-library-tab">去知识库</button>' +
+        '</div></div>';
+    }
+    const domain = getDomain(picked.categoryId);
+    const summary = dailyExplorationSummary(picked);
+    return '<div class="section daily-exploration-section">' + head +
+      '<div class="daily-exploration-card card card-press" data-action="open-note" data-id="' + esc(picked.id) + '">' +
+      '<div class="daily-exploration-card__meta">' +
+      '<span class="daily-exploration-card__domain" style="background:' + esc(domain.softColor) + ';color:' + esc(domain.color) + ';">' +
+      '<span class="daily-exploration-card__dot" style="background:' + esc(domain.color) + ';"></span>' +
+      esc(domain.name) + '</span></div>' +
+      '<div class="daily-exploration-card__title">' + esc(picked.title) + '</div>' +
+      '<div class="daily-exploration-card__summary">' + esc(summary) + '</div>' +
+      '<div class="daily-exploration-card__foot"><span>查看知识</span><span class="chevron-right"></span></div>' +
+      '</div></div>';
   }
   // ---- 精简知识（brief）----
   const BRIEF_KEYS_WEB = ['what', 'why', 'principle', 'relation', 'reflection', 'application', 'thought', 'summary'];
@@ -395,7 +539,10 @@ const TodayReviewOverview = (function () {
       : '';
     return '<div class="detail-block relation-block card">' +
       '<div class="block-title block-title--row"><span>关联知识</span>' +
-      '<button class="relation-add-btn" data-action="open-relation-editor">+ 新增关联</button></div>' +
+      '<span class="relation-block__actions">' +
+      '<button class="relation-graph-btn" data-action="open-network" data-id="' + esc(note.id) + '">关系图</button>' +
+      '<button class="relation-add-btn" data-action="open-relation-editor">+ 新增关联</button>' +
+      '</span></div>' +
       confirmedHtml + pendingHtml + '</div>';
   }
 
@@ -467,7 +614,7 @@ const TodayReviewOverview = (function () {
   function domainCounts() {
     const counts = {};
     DOMAINS.forEach(function (d) { counts[d.id] = 0; });
-    listNotes().forEach(function (n) { if (counts[n.categoryId] !== undefined) counts[n.categoryId] += 1; });
+    allNotes().forEach(function (n) { if (counts[n.categoryId] !== undefined) counts[n.categoryId] += 1; });
     return counts;
   }
   function noteById(id) { return getNote(id); }
@@ -881,8 +1028,9 @@ const TodayReviewOverview = (function () {
   function noteCardHTML(note, q) {
     const domain = getDomain(note.categoryId);
     const status = getReviewStatus(note.reviewStatus);
-    const tags = (note.tags || []).slice(0, 3);
-    const extraTags = (note.tags || []).length - tags.length;
+    const tagList = Array.isArray(note.tags) ? note.tags : [];
+    const tags = tagList.slice(0, 3);
+    const extraTags = tagList.length - tags.length;
     const summary = noteSummary(note);
     let excerptHtml = '';
     if (q) {
@@ -958,6 +1106,7 @@ const TodayReviewOverview = (function () {
 
   function render(opts) {
     opts = opts || {};
+    networkCleanup();
     let html = '';
     if (state.route === 'home') html = renderHome();
     else if (state.route === 'library') html = renderLibrary();
@@ -971,11 +1120,14 @@ const TodayReviewOverview = (function () {
     else if (state.route === 'wrong-retry') html = renderWrongRetry();
     else if (state.route === 'note-edit') html = renderNoteEdit();
     else if (state.route === 'note-detail') html = renderNoteDetail();
+    else if (state.route === 'network') html = renderNetwork();
     else if (state.route === 'backup') html = renderBackup();
     else if (state.route === 'help') html = renderHelp();
     else html = renderHome();
     if (isTabRoute(state.route)) html += tabbarHTML(state.route);
+    if (state.manualCopy.open) html += manualCopySheetHTML();
     app.innerHTML = html;
+    if (state.route === 'network') networkAfterRender();
     syncTimer();
     if (opts.focusId) {
       const el = document.getElementById(opts.focusId);
@@ -1037,6 +1189,7 @@ const TodayReviewOverview = (function () {
       '<div class="stat-card card"><div class="stat-card__value stat-card__value--green">' + weekNew + '</div><div class="stat-card__label">本周新增</div><div class="stat-card__hint">持续输入</div></div>' +
       '<div class="stat-card card card-press" data-action="open-review"><div class="stat-card__value stat-card__value--orange">' + due + '</div><div class="stat-card__label">待复习</div><div class="stat-card__hint">今日 + 逾期</div></div>' +
       '</div>' +
+      dailyExplorationCardHTML() +
       '<div class="section"><div class="section-head"><div><div class="section-title">八大知识领域</div><div class="section-subtitle">选择一个领域，开始构建你的知识地图</div></div></div>' +
       '<div class="domain-grid">' + domainCards + '</div></div>' +
       '<div class="section"><div class="section-head"><div class="flex"><div class="section-title">最近添加</div>' + (drafts ? '<div class="draft-badge">' + drafts + ' 篇草稿</div>' : '') + '</div>' +
@@ -3189,6 +3342,9 @@ const TodayReviewOverview = (function () {
   }
 
   // ---------------- 笔记详情 ----------------
+  function detailText(value) {
+    return typeof value === 'string' ? value : '';
+  }
   function renderNoteDetail() {
     const id = state.params && state.params.id;
     const note = id ? getNote(id) : null;
@@ -3205,7 +3361,7 @@ const TodayReviewOverview = (function () {
     const hasBrief = hasBriefContent(brief);
     const groups = DIMENSION_GROUPS.map(function (g) {
       const dims = DIMENSIONS.filter(function (d) { return d.group === g.key; }).map(function (d) {
-        const val = note[d.key] || '';
+        const val = detailText(note[d.key]);
         return '<div class="detail-section card' + (val.trim() ? '' : ' is-empty') + '" style="border-left-color:' + (val.trim() ? d.color : '#E5EAF2') + ';">' +
           '<div class="detail-section__head"><div class="detail-section__badge" style="background:' + d.softColor + ';color:' + d.color + ';">' + esc(d.label) + '</div>' +
           '<div class="detail-section__name">' + esc(d.name) + '</div>' +
@@ -3214,8 +3370,9 @@ const TodayReviewOverview = (function () {
       }).join('');
       return '<div class="detail-group"><div class="detail-group__head"><div class="detail-group__title">' + esc(g.label) + '</div><div class="detail-group__line"></div></div>' + dims + '</div>';
     }).join('');
-    const tagsHtml = (note.tags && note.tags.length) ? '<div class="detail-block card"><div class="block-title">标签</div><div class="detail-tags">' +
-      note.tags.map(function (t) { return '<div class="detail-tag"># ' + esc(t) + '</div>'; }).join('') + '</div></div>' : '';
+    const detailTags = Array.isArray(note.tags) ? note.tags : [];
+    const tagsHtml = detailTags.length ? '<div class="detail-block card"><div class="block-title">标签</div><div class="detail-tags">' +
+      detailTags.map(function (t) { return '<div class="detail-tag"># ' + esc(t) + '</div>'; }).join('') + '</div></div>' : '';
     const sourceHtml = note.sourceText
       ? '<div class="detail-block source-block card"><div class="block-title block-title--row"><div class="source-title"><span>原文内容</span><span class="source-badge">原文</span></div><span class="block-count">' + note.sourceText.length + ' 字</span></div>' +
         '<div class="detail-source">' + esc(note.sourceText) + '</div></div>'
@@ -3224,7 +3381,7 @@ const TodayReviewOverview = (function () {
 
     const briefGroups = DIMENSION_GROUPS.map(function (g) {
       const dims = DIMENSIONS.filter(function (d) { return d.group === g.key; }).map(function (d) {
-        const val = (brief && brief[d.key]) || '';
+        const val = detailText(brief && brief[d.key]);
         return '<div class="detail-section card' + (val.trim() ? '' : ' is-empty') + '" style="border-left-color:' + (val.trim() ? d.color : '#E5EAF2') + ';">' +
           '<div class="detail-section__head"><div class="detail-section__badge" style="background:' + d.softColor + ';color:' + d.color + ';">' + esc(d.label) + '</div>' +
           '<div class="detail-section__name">' + esc(d.name) + '</div>' +
@@ -3302,9 +3459,6 @@ const TodayReviewOverview = (function () {
       '<div class="detail-progress"><div class="detail-progress__head"><span>七维完整度</span><span class="detail-progress__value">' + comp.filled + '/7</span></div>' +
       '<div class="detail-progress__track"><div class="detail-progress__bar" style="width:' + comp.percent + '%;background:' + domain.color + ';"></div></div></div>' +
       '</div>' +
-      '<div class="detail-mode-switch">' +
-      '<div class="detail-mode-switch__item is-active">完整知识</div>' +
-      '</div>' +
       doubaoCardHTML() +
       relationSectionHTML(note) +
       (viewMode === 'full'
@@ -3319,6 +3473,1275 @@ const TodayReviewOverview = (function () {
       reviewSheet + moreSheet + briefEditorSheet + relationEditorSheetHTML(note) +
       '</div>';
   }
+
+  // ---------------- 关联图谱（7B-2A / 7B-2B） ----------------
+  function networkModuleIssue() {
+    const root = typeof globalThis !== 'undefined'
+      ? globalThis
+      : (typeof window !== 'undefined' ? window : null);
+    const network = root && root.PKMNetwork;
+    const networkUI = root && root.PKMNetworkUI;
+    if (!network || typeof network.buildGraph !== 'function') {
+      return '图谱数据模块 PKMNetwork.buildGraph 不可用。';
+    }
+    if (!networkUI || typeof networkUI.layout !== 'function') {
+      return '图谱布局模块 PKMNetworkUI.layout 不可用。';
+    }
+    return '';
+  }
+
+  function renderNetworkStatePage(title, desc) {
+    return '<div class="pkm-page" id="view-network">' +
+      pageHeader('关联图谱', { back: true }) +
+      '<div class="page-content network-page">' +
+      emptyStateHTML({
+        title: title,
+        desc: desc,
+        actionText: '返回',
+        action: 'back',
+        icon: 'search'
+      }) +
+      '</div></div>';
+  }
+
+  function networkContentWidth() {
+    const raw = Number(app.clientWidth);
+    if (!Number.isFinite(raw) || raw <= 32) return 360;
+    return Math.max(1, Math.floor(raw - 32));
+  }
+
+  function networkMeasureStageWidth() {
+    const stage = document.getElementById('network-stage');
+    if (!stage) return 0;
+    const width = Number(stage.clientWidth);
+    if (Number.isFinite(width) && width > 0) return width;
+    if (typeof stage.getBoundingClientRect === 'function') {
+      const rect = stage.getBoundingClientRect();
+      const rectWidth = rect && Number(rect.width);
+      if (Number.isFinite(rectWidth) && rectWidth > 0) return rectWidth;
+    }
+    return 0;
+  }
+
+  function networkDisconnectResizeHandles() {
+    if (networkResizeObserver) {
+      try { networkResizeObserver.disconnect(); } catch (e) {}
+      networkResizeObserver = null;
+    }
+    if (networkResizeFallback) {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        try { window.removeEventListener('resize', networkResizeFallback); } catch (e) {}
+      }
+      networkResizeFallback = null;
+    }
+  }
+
+  function networkCleanup() {
+    networkDisconnectResizeHandles();
+    networkView = null;
+  }
+
+  function networkBuildErrorPage() {
+    try {
+      return renderNetworkStatePage(
+        '图谱布局异常',
+        '当前图谱页面构建失败，未绘制图谱，也未修改任何数据。'
+      );
+    } catch (e) {
+      return '<div class="pkm-page" id="view-network">' +
+        '<div class="page-content network-page">' +
+        '<div class="network-notice network-notice--warn">图谱布局异常。未绘制图谱，也未修改任何数据。</div>' +
+        '</div></div>';
+    }
+  }
+
+  function networkShowBuildError() {
+    const onNetwork = state.route === 'network';
+    networkCleanup();
+    if (!onNetwork) return;
+    app.innerHTML = networkBuildErrorPage();
+  }
+
+  function networkHandleResize() {
+    if (state.route !== 'network' || !networkView) {
+      networkDisconnectResizeHandles();
+      return;
+    }
+    try {
+      const width = networkMeasureStageWidth();
+      if (width > 0 && Math.abs(width - networkView.width) > 0.01) {
+        networkApplyWidth(width);
+      }
+    } catch (e) {
+      networkShowBuildError();
+    }
+  }
+
+  function networkAttachResizeHandles() {
+    if (state.route !== 'network' || !networkView || !networkMeasureStageWidth()) return;
+    networkDisconnectResizeHandles();
+    if (typeof ResizeObserver === 'function') {
+      networkResizeObserver = new ResizeObserver(function () {
+        networkHandleResize();
+      });
+      networkResizeObserver.observe(app);
+      return;
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      networkResizeFallback = function () {
+        networkHandleResize();
+      };
+      window.addEventListener('resize', networkResizeFallback);
+    }
+  }
+
+  function networkApplyWidth(width) {
+    if (!networkView || state.route !== 'network') return;
+    try {
+      const rendered = networkBuildPage(networkView, width);
+      if (!rendered.ok) {
+        networkCleanup();
+        app.innerHTML = rendered.html;
+        return;
+      }
+      app.innerHTML = rendered.html;
+      networkView.width = width;
+    } catch (e) {
+      networkShowBuildError();
+    }
+  }
+
+  function networkAfterRender() {
+    if (state.route !== 'network' || !networkView) return;
+    try {
+      const width = networkMeasureStageWidth();
+      if (width > 0 && Math.abs(width - networkView.width) > 0.01) {
+        networkApplyWidth(width);
+      }
+      if (state.route === 'network' && networkView) networkAttachResizeHandles();
+    } catch (e) {
+      networkShowBuildError();
+    }
+  }
+
+  function networkShortTitle(text, max) {
+    const normalized = String(text === undefined || text === null ? '' : text)
+      .replace(/\s+/g, ' ').trim() || '未命名知识';
+    let parts = null;
+    if (typeof Intl !== 'undefined' && Intl && typeof Intl.Segmenter === 'function') {
+      try {
+        parts = Array.from(
+          new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(normalized),
+          function (part) { return part.segment; }
+        );
+      } catch (e) {
+        parts = null;
+      }
+    }
+    if (!parts) parts = Array.from(normalized);
+    if (parts.length <= max) return normalized;
+    return parts.slice(0, max).join('') + '…';
+  }
+
+  function networkIsFiniteNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value);
+  }
+
+  function networkNoticeHTML(kind, text) {
+    return '<div class="network-notice network-notice--' + kind + '">' + esc(text) + '</div>';
+  }
+
+  function networkNoticeListHTML(notices) {
+    if (!notices || !notices.length) return '';
+    return '<div class="network-notices">' + notices.map(function (notice) {
+      return networkNoticeHTML(notice.kind, notice.text);
+    }).join('') + '</div>';
+  }
+
+  function networkCapacityMessage(reason) {
+    if (reason === 'canvas_too_small') return '当前画布尺寸不足以容纳图谱。';
+    if (reason === 'radial_capacity') return '当前画布无法容纳以当前知识为中心的一跳图谱。';
+    return '当前画布无法容纳该图谱。';
+  }
+
+  function networkNormalizeDepth(value) {
+    return Number(value) === 2 ? 2 : 1;
+  }
+
+  function networkNormalizeDomainId(value) {
+    const id = value === undefined || value === null ? '' : String(value);
+    if (!id) return '';
+    if (typeof DOMAINS === 'undefined' || !Array.isArray(DOMAINS)) return '';
+    const exists = DOMAINS.some(function (domain) { return domain && domain.id === id; });
+    return exists ? id : '';
+  }
+
+  function networkEnsureScope(centerId) {
+    if (state.network.centerId !== centerId) {
+      state.network.centerId = centerId;
+      state.network.selectedNodeId = '';
+      state.network.selectedEdgeIndex = -1;
+      state.network.selectedEdgeKey = '';
+      state.network.depth = 1;
+      state.network.domainId = '';
+    }
+    state.network.depth = networkNormalizeDepth(state.network.depth);
+    state.network.domainId = networkNormalizeDomainId(state.network.domainId);
+  }
+
+  function networkScopeText() {
+    const depthText = state.network.depth === 2 ? '两跳' : '一跳';
+    const domainText = state.network.domainId ? getDomain(state.network.domainId).name : '全部领域';
+    return '当前范围：' + depthText + ' · ' + domainText + ' · 最多 16 个节点 · 最多 24 条边';
+  }
+
+  function networkScopeHTML() {
+    const depth = state.network.depth === 2 ? 2 : 1;
+    const domainId = networkNormalizeDomainId(state.network.domainId);
+    const options = ['<option value="">全部领域</option>'].concat(DOMAINS.map(function (domain) {
+      return '<option value="' + esc(domain.id) + '"' +
+        (domain.id === domainId ? ' selected' : '') + '>' + esc(domain.name) + '</option>';
+    })).join('');
+    const hint = domainId
+      ? '中心知识始终保留，即使不属于所选领域。'
+      : '默认显示一跳关联，可切换为两跳。';
+    return '<div class="network-scope" role="group" aria-label="图谱范围">' +
+      '<div class="network-scope__row">' +
+      '<div class="network-scope__label">关联距离</div>' +
+      '<div class="network-scope__segmented" role="group" aria-label="关联距离">' +
+      '<button type="button" id="network-depth-1" class="network-scope__option' +
+      (depth === 1 ? ' is-active' : '') + '" data-action="network-set-depth" data-depth="1"' +
+      ' aria-pressed="' + (depth === 1 ? 'true' : 'false') + '">一跳</button>' +
+      '<button type="button" id="network-depth-2" class="network-scope__option' +
+      (depth === 2 ? ' is-active' : '') + '" data-action="network-set-depth" data-depth="2"' +
+      ' aria-pressed="' + (depth === 2 ? 'true' : 'false') + '">两跳</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="network-scope__row">' +
+      '<label class="network-scope__label" for="network-domain-filter">知识领域</label>' +
+      '<select id="network-domain-filter" class="network-scope__select" aria-label="知识领域">' +
+      options +
+      '</select>' +
+      '</div>' +
+      '<div class="network-scope__hint">' + esc(hint) + '</div>' +
+      '</div>';
+  }
+
+  function networkResolveSelection(prepared, centerId) {
+    if (state.network.centerId !== centerId) {
+      state.network.centerId = centerId;
+      state.network.selectedNodeId = '';
+      state.network.selectedEdgeIndex = -1;
+      state.network.selectedEdgeKey = '';
+    }
+    let nodeId = state.network.selectedNodeId ? String(state.network.selectedNodeId) : '';
+    if (nodeId && !prepared.nodeMap[nodeId]) {
+      nodeId = centerId;
+      state.network.selectedNodeId = centerId;
+    }
+    let edgeIndex = -1;
+    let edgeKey = state.network.selectedEdgeKey ? String(state.network.selectedEdgeKey) : '';
+    let edgeMatch = null;
+    if (edgeKey) {
+      edgeMatch = prepared.edges.filter(function (edge) {
+        return String(edge.pairKey || '') === edgeKey;
+      })[0] || null;
+    } else if (Number.isInteger(state.network.selectedEdgeIndex) && state.network.selectedEdgeIndex >= 0) {
+      edgeMatch = prepared.edges.filter(function (edge) {
+        return edge.sourceIndex === state.network.selectedEdgeIndex;
+      })[0] || null;
+    }
+    if (edgeMatch) {
+      edgeIndex = edgeMatch.sourceIndex;
+      edgeKey = String(edgeMatch.pairKey || '');
+    } else {
+      edgeKey = '';
+    }
+    state.network.selectedEdgeIndex = edgeIndex;
+    state.network.selectedEdgeKey = edgeKey;
+    return { nodeId: nodeId, edgeIndex: edgeIndex };
+  }
+
+  function networkInfoItem(label, value) {
+    if (!value) return '';
+    return '<div class="network-info-meta__item">' +
+      '<div class="network-info-meta__label">' + esc(label) + '</div>' +
+      '<div class="network-info-meta__value">' + esc(value) + '</div>' +
+      '</div>';
+  }
+
+  function networkNodeInfoHTML(prepared, selection) {
+    if (!selection || !selection.nodeId) return '';
+    const graphNode = prepared.graphNodeMap[selection.nodeId];
+    const layoutNode = prepared.nodeMap[selection.nodeId];
+    if (!graphNode) return '';
+    const title = String(graphNode.title || '未命名知识');
+    let category = '';
+    if (graphNode.categoryId) {
+      const domain = getDomain(graphNode.categoryId);
+      if (domain && domain.name) category = String(domain.name);
+    }
+    let distance = '';
+    if (layoutNode && networkIsFiniteNumber(layoutNode.distance)) {
+      distance = layoutNode.distance === 0
+        ? '0 跳（中心知识）'
+        : String(layoutNode.distance) + ' 跳';
+    }
+    const meta = networkInfoItem('所属分类', category) + networkInfoItem('关系距离', distance);
+    return '<section class="network-info-card network-info-card--node" data-network-panel="node" aria-live="polite">' +
+      '<div class="network-info-card__head">' +
+      '<div class="network-info-card__heading">' +
+      '<div class="network-info-card__eyebrow">已选节点</div>' +
+      '<div class="network-info-card__title">' + esc(title) + '</div>' +
+      '</div>' +
+      '<button type="button" class="network-info-action" data-action="open-note" data-id="' +
+      esc(selection.nodeId) + '">查看知识详情</button>' +
+      '</div>' +
+      (meta ? '<div class="network-info-meta">' + meta + '</div>' : '') +
+      '</section>';
+  }
+
+  function networkEdgeInfoHTML(view, prepared, edgeIndex) {
+    if (!Number.isInteger(edgeIndex) || edgeIndex < 0) return '';
+    const edge = view.graph.edges[edgeIndex];
+    if (!edge) return '';
+    const fromNode = prepared.graphNodeMap[String(edge.fromId)];
+    const toNode = prepared.graphNodeMap[String(edge.toId)];
+    const fromTitle = fromNode && fromNode.title ? String(fromNode.title) : '未命名知识';
+    const toTitle = toNode && toNode.title ? String(toNode.title) : '未命名知识';
+    const description = String(edge.description || '').trim();
+    const meta = networkInfoItem('关系类型', relationTypeText(edge)) +
+      networkInfoItem('关系来源', relationSourceText(edge)) +
+      networkInfoItem('关系性质', edge.legacy ? '历史关联（legacy）' : '已确认关系');
+    return '<section class="network-info-card network-info-card--edge" data-network-panel="edge" aria-live="polite">' +
+      '<div class="network-info-card__head">' +
+      '<div class="network-info-card__heading">' +
+      '<div class="network-info-card__eyebrow">关系边详情 · 只读</div>' +
+      '<div class="network-info-card__title">' + esc(fromTitle) + ' ↔ ' + esc(toTitle) + '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="network-info-meta">' + meta + '</div>' +
+      '<div class="network-info-description">' +
+      '<div class="network-info-meta__label">关系说明</div>' +
+      '<div class="network-info-description__text">' + esc(description || '暂无说明') + '</div>' +
+      '</div>' +
+      '</section>';
+  }
+
+  function networkInfoStackHTML(view, prepared, selection) {
+    const nodeHtml = networkNodeInfoHTML(prepared, selection);
+    const edgeHtml = networkEdgeInfoHTML(view, prepared, selection ? selection.edgeIndex : -1);
+    if (!nodeHtml && !edgeHtml) return '';
+    return '<div class="network-info-stack">' + nodeHtml + edgeHtml + '</div>';
+  }
+
+  function networkFocusCurrentSelection() {
+    if (!app || typeof app.querySelectorAll !== 'function') return;
+    const edgeIndex = state.network.selectedEdgeIndex;
+    const nodeId = state.network.selectedNodeId;
+    let candidates = [];
+    let match = null;
+    if (Number.isInteger(edgeIndex) && edgeIndex >= 0) {
+      candidates = app.querySelectorAll('[data-action="network-select-edge"]');
+      for (let i = 0; i < candidates.length; i += 1) {
+        if (candidates[i] && candidates[i].dataset &&
+            String(candidates[i].dataset.edgeIndex) === String(edgeIndex)) {
+          match = candidates[i];
+          break;
+        }
+      }
+    } else if (nodeId) {
+      candidates = app.querySelectorAll('[data-action="network-select-node"]');
+      for (let i = 0; i < candidates.length; i += 1) {
+        if (candidates[i] && candidates[i].dataset &&
+            String(candidates[i].dataset.nodeId) === String(nodeId)) {
+          match = candidates[i];
+          break;
+        }
+      }
+    }
+    if (!match || typeof match.focus !== 'function') return;
+    try {
+      match.focus({ preventScroll: true });
+    } catch (e) {
+      try { match.focus(); } catch (err) {}
+    }
+  }
+
+  function networkReadSnapshot() {
+    try {
+      const snapshot = DB.load();
+      if (!snapshot || !Array.isArray(snapshot.notes) || !Array.isArray(snapshot.relations)) {
+        return { error: '图谱数据读取失败' };
+      }
+      return { snapshot: snapshot };
+    } catch (e) {
+      return { error: '图谱数据读取失败' };
+    }
+  }
+
+  function networkBuildGraphData(id, snapshot) {
+    let graph = null;
+    try {
+      graph = PKMNetwork.buildGraph(snapshot.notes, snapshot.relations, {
+        centerId: id,
+        depth: state.network.depth,
+        domainId: state.network.domainId,
+        maxNodes: 16,
+        maxEdges: 24
+      });
+    } catch (e) {
+      return { error: '图谱数据异常' };
+    }
+    if (!graph || typeof graph !== 'object' || Array.isArray(graph)) {
+      return { error: '图谱数据异常' };
+    }
+    if (!Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) {
+      return { error: '图谱数据异常' };
+    }
+    if (graph.centerId !== id) {
+      return { error: '图谱中心数据异常' };
+    }
+    if (!graph.nodes.some(function (node) {
+      return node && node.id !== undefined && node.id !== null && String(node.id) === id;
+    })) {
+      return { error: '图谱中心节点缺失' };
+    }
+    return { graph: graph };
+  }
+
+  function networkBuildLayoutData(graph, width) {
+    let layout = null;
+    try {
+      layout = PKMNetworkUI.layout(graph, { width: width, height: width });
+    } catch (e) {
+      return { error: '图谱布局异常' };
+    }
+    if (!layout || typeof layout !== 'object' || Array.isArray(layout)) {
+      return { error: '图谱布局异常' };
+    }
+    if (layout.isGlobal || layout.centerId !== graph.centerId) {
+      return { error: '图谱布局中心异常' };
+    }
+    if (layout.status === 'capacity_exceeded' || layout.fits === false) {
+      return { capacity: true, layout: layout };
+    }
+    if (layout.status !== 'ok' || layout.fits !== true) {
+      return { error: '图谱布局异常' };
+    }
+    if (!networkIsFiniteNumber(layout.width) ||
+        !networkIsFiniteNumber(layout.height) ||
+        Math.abs(layout.width - width) > 0.01 ||
+        Math.abs(layout.height - width) > 0.01) {
+      return { error: '图谱布局尺寸异常' };
+    }
+    if (!Array.isArray(layout.nodes) || !Array.isArray(layout.edges)) {
+      return { error: '图谱布局异常' };
+    }
+    return { layout: layout };
+  }
+
+  function networkNodeIsDrawable(node, width) {
+    if (!node || node.placed !== true) return false;
+    if (!networkIsFiniteNumber(node.x) ||
+        !networkIsFiniteNumber(node.y) ||
+        !networkIsFiniteNumber(node.radius) ||
+        node.radius <= 0) {
+      return false;
+    }
+    return node.x - node.radius >= -0.001 &&
+      node.y - node.radius >= -0.001 &&
+      node.x + node.radius <= width + 0.001 &&
+      node.y + node.radius <= width + 0.001;
+  }
+
+  function networkPrepareRender(graph, layout, id, width) {
+    const graphNodeMap = Object.create(null);
+    graph.nodes.forEach(function (node) {
+      if (!node || node.id === undefined || node.id === null) return;
+      graphNodeMap[String(node.id)] = node;
+    });
+    if (!graphNodeMap[id]) {
+      return { error: '图谱中心节点缺失' };
+    }
+
+    let centerNode = null;
+    for (let i = 0; i < layout.nodes.length; i += 1) {
+      const candidate = layout.nodes[i];
+      if (candidate && candidate.id !== undefined && candidate.id !== null &&
+          String(candidate.id) === id) {
+        centerNode = candidate;
+        break;
+      }
+    }
+    if (!centerNode) {
+      return { error: '图谱中心节点缺失' };
+    }
+    if (!networkNodeIsDrawable(centerNode, width)) {
+      return { error: '图谱中心节点坐标无效' };
+    }
+
+    const validNodes = [centerNode];
+    const validNodeMap = Object.create(null);
+    validNodeMap[id] = centerNode;
+    const seenNodeIds = Object.create(null);
+    seenNodeIds[id] = true;
+    const layoutNodeIds = Object.create(null);
+    layout.nodes.forEach(function (node) {
+      if (node && node.id !== undefined && node.id !== null) {
+        layoutNodeIds[String(node.id)] = true;
+      }
+    });
+    let duplicateNodes = 0;
+    let invalidNodes = 0;
+    let extraNodes = 0;
+
+    layout.nodes.forEach(function (node) {
+      if (!node || node.id === undefined || node.id === null) {
+        invalidNodes += 1;
+        return;
+      }
+      const nodeId = String(node.id);
+      if (nodeId === id) {
+        if (node !== centerNode) duplicateNodes += 1;
+        return;
+      }
+      if (seenNodeIds[nodeId]) {
+        duplicateNodes += 1;
+        return;
+      }
+      if (!graphNodeMap[nodeId]) {
+        extraNodes += 1;
+        return;
+      }
+      if (!networkNodeIsDrawable(node, width)) {
+        invalidNodes += 1;
+        return;
+      }
+      seenNodeIds[nodeId] = true;
+      validNodeMap[nodeId] = node;
+      validNodes.push(node);
+    });
+
+    let missingNodes = 0;
+    graph.nodes.forEach(function (node) {
+      if (!node || node.id === undefined || node.id === null) return;
+      if (!layoutNodeIds[String(node.id)]) missingNodes += 1;
+    });
+
+    const validEdges = [];
+    const seenEdgeKeys = Object.create(null);
+    const layoutEdgeSourceIndices = Object.create(null);
+    layout.edges.forEach(function (edge) {
+      if (edge && Number.isInteger(edge.sourceIndex) &&
+          edge.sourceIndex >= 0 && edge.sourceIndex < graph.edges.length) {
+        layoutEdgeSourceIndices[edge.sourceIndex] = true;
+      }
+    });
+    let invalidEdges = 0;
+    let duplicateEdges = 0;
+
+    layout.edges.forEach(function (edge) {
+      if (!edge ||
+          !Number.isInteger(edge.sourceIndex) ||
+          edge.sourceIndex < 0 ||
+          edge.sourceIndex >= graph.edges.length) {
+        invalidEdges += 1;
+        return;
+      }
+      const rawEdge = graph.edges[edge.sourceIndex];
+      if (!rawEdge || typeof rawEdge !== 'object') {
+        invalidEdges += 1;
+        return;
+      }
+      const fromId = edge.fromId === undefined || edge.fromId === null ? '' : String(edge.fromId);
+      const toId = edge.toId === undefined || edge.toId === null ? '' : String(edge.toId);
+      if (!fromId || !toId || !validNodeMap[fromId] || !validNodeMap[toId]) {
+        invalidEdges += 1;
+        return;
+      }
+      if (edge.placed !== true ||
+          !networkIsFiniteNumber(edge.x1) ||
+          !networkIsFiniteNumber(edge.y1) ||
+          !networkIsFiniteNumber(edge.x2) ||
+          !networkIsFiniteNumber(edge.y2)) {
+        invalidEdges += 1;
+        return;
+      }
+      const fromNode = validNodeMap[fromId];
+      const toNode = validNodeMap[toId];
+      if (Math.abs(edge.x1 - fromNode.x) > 0.01 ||
+          Math.abs(edge.y1 - fromNode.y) > 0.01 ||
+          Math.abs(edge.x2 - toNode.x) > 0.01 ||
+          Math.abs(edge.y2 - toNode.y) > 0.01) {
+        invalidEdges += 1;
+        return;
+      }
+      if (String(rawEdge.fromId) !== fromId || String(rawEdge.toId) !== toId) {
+        invalidEdges += 1;
+        return;
+      }
+      const pairKey = edge.pairKey
+        ? String(edge.pairKey)
+        : (fromId < toId ? fromId + '__' + toId : toId + '__' + fromId);
+      if (seenEdgeKeys[pairKey]) {
+        duplicateEdges += 1;
+        return;
+      }
+      seenEdgeKeys[pairKey] = true;
+      validEdges.push(edge);
+    });
+
+    return {
+      nodes: validNodes,
+      nodeMap: validNodeMap,
+      centerNode: centerNode,
+      edges: validEdges,
+      graphNodeMap: graphNodeMap,
+      counts: {
+        duplicateNodes: duplicateNodes,
+        invalidNodes: invalidNodes,
+        extraNodes: extraNodes,
+        invalidEdges: invalidEdges,
+        duplicateEdges: duplicateEdges,
+        missingNodes: missingNodes,
+        missingEdges: graph.edges.filter(function (edge, index) {
+          return !layoutEdgeSourceIndices[index];
+        }).length
+      }
+    };
+  }
+
+  function networkBuildNotices(graph, prepared) {
+    const top = [];
+    const bottom = [];
+    const edgeStats = graph.edgeStats || {};
+    if (graph.truncated) {
+      top.push({
+        kind: 'info',
+        text: '节点已按第一版上限显示：' + graph.nodes.length + ' / ' + graph.availableCount + '。'
+      });
+    }
+    if (edgeStats.truncated || Number(edgeStats.truncatedCount) > 0) {
+      top.push({
+        kind: 'info',
+        text: '关系边已按第一版上限显示：' + graph.edges.length + ' / ' + edgeStats.availableCount + '。'
+      });
+    }
+
+    const diagnostics = graph.diagnostics || {};
+    const consistency = diagnostics.consistency || {};
+    const unverifiedMissing = Number(consistency.unverifiedMissing);
+    if (Number.isFinite(unverifiedMissing) && unverifiedMissing > 0) {
+      top.push({
+        kind: 'warn',
+        text: '数据诊断：发现 ' + unverifiedMissing + ' 条无法验证的镜像缺失；图谱不会自动补边或修复。'
+      });
+    }
+    const issueCount = Array.isArray(diagnostics.issues) ? diagnostics.issues.length : 0;
+    if (issueCount > 0) {
+      top.push({
+        kind: 'warn',
+        text: '数据诊断：发现 ' + issueCount + ' 条结构异常关系；未自动修复。'
+      });
+    }
+
+    const counts = prepared.counts;
+    const partialParts = [];
+    if (counts.invalidNodes) partialParts.push('无效节点 ' + counts.invalidNodes + ' 个');
+    if (counts.duplicateNodes) partialParts.push('重复节点 ' + counts.duplicateNodes + ' 个');
+    if (counts.extraNodes) partialParts.push('额外节点 ' + counts.extraNodes + ' 个');
+    if (counts.invalidEdges) partialParts.push('无效边 ' + counts.invalidEdges + ' 条');
+    if (counts.duplicateEdges) partialParts.push('重复边 ' + counts.duplicateEdges + ' 条');
+    if (counts.missingNodes) partialParts.push('缺失节点 ' + counts.missingNodes + ' 个');
+    if (counts.missingEdges) partialParts.push('缺失边 ' + counts.missingEdges + ' 条');
+    if (partialParts.length) {
+      top.push({
+        kind: 'warn',
+        text: '图谱部分数据未绘制：' + partialParts.join('，') + '。'
+      });
+    }
+
+    const domainFiltered = Boolean(graph.domainId);
+    if (prepared.nodes.length === 1 && graph.edges.length === 0) {
+      bottom.push({
+        kind: 'info',
+        text: domainFiltered
+          ? '当前领域筛选条件下暂无可展示的已确认关联知识。'
+          : '当前知识暂无可展示的已确认关联知识。'
+      });
+    } else if (prepared.edges.length === 0) {
+      bottom.push({
+        kind: 'warn',
+        text: domainFiltered
+          ? '当前筛选范围内有节点，但没有可绘制的有效关系边。'
+          : '图谱包含节点，但没有可绘制的有效关系边。'
+      });
+    }
+
+    return { top: top, bottom: bottom };
+  }
+
+  function networkLabelPlacement(node, centerNode, width) {
+    const above = node.y > centerNode.y + 0.001;
+    const dx = node.x - centerNode.x;
+    let anchor = 'middle';
+    if (dx < -width * 0.12) anchor = 'start';
+    else if (dx > width * 0.12) anchor = 'end';
+    return {
+      x: node.x,
+      y: above ? node.y - node.radius - 6 : node.y + node.radius + 12,
+      anchor: anchor
+    };
+  }
+
+  function networkLabelApproxWidth(text) {
+    let width = 0;
+    Array.from(String(text || '')).forEach(function (character) {
+      const code = character.codePointAt(0) || 0;
+      if (code >= 0x2E80) width += 12;
+      else if (code >= 0x20 && code <= 0x7E) width += 6.8;
+      else width += 12;
+    });
+    return Math.ceil(width) + 6;
+  }
+
+  function networkLabelFontFamily() {
+    try {
+      if (typeof document !== 'undefined' && document.body &&
+          typeof getComputedStyle === 'function') {
+        const family = getComputedStyle(document.body).fontFamily;
+        if (family) return family;
+      }
+    } catch (e) {
+      return 'sans-serif';
+    }
+    return 'sans-serif';
+  }
+
+  // The app has no web-font faces; labels use the system stack from style.css.
+  // Resolve and measure synchronously with the same family, size and weight.
+  function networkLabelWidth(text, fontWeight) {
+    const approx = networkLabelApproxWidth(text);
+    if (networkLabelMeasureFailed) return approx;
+    try {
+      if (!networkLabelMeasureContext) {
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+          throw new Error('canvas unavailable');
+        }
+        const canvas = document.createElement('canvas');
+        if (!canvas || typeof canvas.getContext !== 'function') {
+          throw new Error('canvas unavailable');
+        }
+        networkLabelMeasureContext = canvas.getContext('2d');
+        if (!networkLabelMeasureContext ||
+            typeof networkLabelMeasureContext.measureText !== 'function') {
+          throw new Error('measureText unavailable');
+        }
+      }
+      networkLabelMeasureContext.font = String(fontWeight || 600) +
+        ' 11px ' + networkLabelFontFamily();
+      const measured = networkLabelMeasureContext.measureText(String(text || '')).width;
+      if (isFinite(measured) && measured > 0) return Math.max(8, Math.ceil(measured) + 8);
+    } catch (e) {
+      networkLabelMeasureFailed = true;
+    }
+    return approx;
+  }
+
+  function networkLabelBox(text, position, fontWeight) {
+    const labelWidth = networkLabelWidth(text, fontWeight || 600);
+    let left = position.x;
+    if (position.anchor === 'middle') left -= labelWidth / 2;
+    else if (position.anchor === 'end') left -= labelWidth;
+    return {
+      left: left,
+      right: left + labelWidth,
+      top: position.y - 12,
+      bottom: position.y + 4
+    };
+  }
+
+  function networkLabelBoxesOverlap(left, right) {
+    return left.left < right.right && left.right > right.left &&
+      left.top < right.bottom && left.bottom > right.top;
+  }
+
+  function networkSegmentIntersectsBox(segment, box) {
+    let t0 = 0;
+    let t1 = 1;
+    const dx = segment.x2 - segment.x1;
+    const dy = segment.y2 - segment.y1;
+    const p = [-dx, dx, -dy, dy];
+    const q = [
+      segment.x1 - box.left,
+      box.right - segment.x1,
+      segment.y1 - box.top,
+      box.bottom - segment.y1
+    ];
+    for (let i = 0; i < 4; i += 1) {
+      if (Math.abs(p[i]) < 1e-9) {
+        if (q[i] < 0) return false;
+        continue;
+      }
+      const ratio = q[i] / p[i];
+      if (p[i] < 0) {
+        if (ratio > t1) return false;
+        if (ratio > t0) t0 = ratio;
+      } else {
+        if (ratio < t0) return false;
+        if (ratio < t1) t1 = ratio;
+      }
+    }
+    return t0 <= t1;
+  }
+
+  function networkLabelEdgeHits(box, edges) {
+    if (!Array.isArray(edges) || !edges.length) return 0;
+    const padded = {
+      left: box.left - 4,
+      right: box.right + 4,
+      top: box.top - 4,
+      bottom: box.bottom + 4
+    };
+    let hits = 0;
+    edges.forEach(function (edge) {
+      if (networkSegmentIntersectsBox(edge, padded)) hits += 1;
+    });
+    return hits;
+  }
+
+  function networkLabelStrokeBox(box) {
+    return {
+      left: box.left - 1.5,
+      right: box.right + 1.5,
+      top: box.top - 1.5,
+      bottom: box.bottom + 1.5
+    };
+  }
+
+  function networkLabelScore(box, labelBoxes, nodeBoxes, edges) {
+    let labelHits = 0;
+    let nodeHits = 0;
+    let hardArea = 0;
+    const labelBox = networkLabelStrokeBox(box);
+    labelBoxes.forEach(function (other) {
+      const otherBox = networkLabelStrokeBox(other);
+      if (networkLabelBoxesOverlap(labelBox, otherBox)) {
+        labelHits += 1;
+        const width = Math.min(labelBox.right, otherBox.right) - Math.max(labelBox.left, otherBox.left);
+        const height = Math.min(labelBox.bottom, otherBox.bottom) - Math.max(labelBox.top, otherBox.top);
+        hardArea += Math.max(0, width) * Math.max(0, height);
+      }
+    });
+    nodeBoxes.forEach(function (other) {
+      if (networkLabelBoxesOverlap(labelBox, other)) {
+        nodeHits += 1;
+        const width = Math.min(labelBox.right, other.right) - Math.max(labelBox.left, other.left);
+        const height = Math.min(labelBox.bottom, other.bottom) - Math.max(labelBox.top, other.top);
+        hardArea += Math.max(0, width) * Math.max(0, height);
+      }
+    });
+    return {
+      hardHits: labelHits + nodeHits,
+      labelHits: labelHits,
+      nodeHits: nodeHits,
+      hardArea: hardArea,
+      edgeHits: networkLabelEdgeHits(box, edges)
+    };
+  }
+
+  function networkClampLabelPosition(position, labelWidth, width) {
+    const maxLeft = Math.max(2, width - labelWidth - 2);
+    let left = position.x;
+    if (position.anchor === 'middle') left -= labelWidth / 2;
+    else if (position.anchor === 'end') left -= labelWidth;
+    left = Math.min(Math.max(2, left), maxLeft);
+    const top = Math.min(Math.max(2, position.y - 12), Math.max(2, width - 18));
+    const anchor = position.anchor || 'middle';
+    return {
+      x: anchor === 'middle' ? left + labelWidth / 2 : (anchor === 'end' ? left + labelWidth : left),
+      y: top + 12,
+      anchor: anchor
+    };
+  }
+
+  function networkScoreIsBetter(left, right) {
+    if (left.hardHits !== right.hardHits) return left.hardHits < right.hardHits;
+    if (left.hardArea !== right.hardArea) return left.hardArea < right.hardArea;
+    return left.edgeHits < right.edgeHits;
+  }
+
+  function networkLabelCandidateOffsets(maxOffset, step) {
+    const offsets = [];
+    for (let x = -maxOffset; x <= maxOffset; x += step) {
+      for (let y = -maxOffset; y <= maxOffset; y += step) {
+        offsets.push([x, y]);
+      }
+    }
+    offsets.sort(function (left, right) {
+      const leftDistance = left[0] * left[0] + left[1] * left[1];
+      const rightDistance = right[0] * right[0] + right[1] * right[1];
+      if (leftDistance !== rightDistance) return leftDistance - rightDistance;
+      if (left[0] !== right[0]) return left[0] - right[0];
+      return left[1] - right[1];
+    });
+    return offsets;
+  }
+
+  function networkSelectedLabelPlacement(node, text, centerNode, width, labelBoxes, nodeBoxes, edges, fontWeight) {
+    const base = networkLabelPlacement(node, centerNode, width);
+    const anchors = [base.anchor];
+    ['start', 'middle', 'end'].forEach(function (anchor) {
+      if (anchors.indexOf(anchor) === -1) anchors.push(anchor);
+    });
+    // Bounded 96px grid at 6px resolution, nearest first. Bounds and hard collisions
+    // are rejected before edge scoring; returning on a clear candidate is safe because
+    // every not-yet-visited candidate is at least as far from the base position.
+    const offsets = networkLabelCandidateOffsets(96, 6);
+    let bestHardFree = null;
+    let bestDegraded = null;
+    for (let i = 0; i < offsets.length; i += 1) {
+      for (let a = 0; a < anchors.length; a += 1) {
+        const position = {
+          x: base.x + offsets[i][0],
+          y: base.y + offsets[i][1],
+          anchor: anchors[a]
+        };
+        const box = networkLabelBox(text, position, fontWeight);
+        if (box.left < 2 || box.top < 2 || box.right > width - 2 || box.bottom > width - 2) continue;
+        const score = networkLabelScore(box, labelBoxes, nodeBoxes, edges);
+        if (score.hardHits === 0 && score.edgeHits === 0) {
+          return { position: position, score: score, degraded: false };
+        }
+        if (score.hardHits === 0 &&
+            (!bestHardFree || score.edgeHits < bestHardFree.score.edgeHits)) {
+          bestHardFree = { position: position, score: score, degraded: false };
+        }
+        if (!bestDegraded || networkScoreIsBetter(score, bestDegraded.score)) {
+          bestDegraded = { position: position, score: score, degraded: true };
+        }
+      }
+    }
+    if (bestHardFree) return bestHardFree;
+    if (bestDegraded) return bestDegraded;
+    const labelWidth = networkLabelWidth(text, fontWeight);
+    const fallbackPosition = networkClampLabelPosition(base, labelWidth, width);
+    const fallbackBox = networkLabelBox(text, fallbackPosition, fontWeight);
+    return {
+      position: fallbackPosition,
+      score: networkLabelScore(fallbackBox, labelBoxes, nodeBoxes, edges),
+      degraded: true
+    };
+  }
+
+  function networkEdgeLabelSegment(edge) {
+    return {
+      x1: Number(edge.x1),
+      y1: Number(edge.y1),
+      x2: Number(edge.x2),
+      y2: Number(edge.y2)
+    };
+  }
+
+  function networkEdgeAriaLabel(prepared, edge) {
+    const fromNode = prepared.graphNodeMap[String(edge.fromId)];
+    const toNode = prepared.graphNodeMap[String(edge.toId)];
+    const fromTitle = fromNode && fromNode.title ? String(fromNode.title) : '未命名知识';
+    const toTitle = toNode && toNode.title ? String(toNode.title) : '未命名知识';
+    return '查看关系：' + fromTitle + ' ↔ ' + toTitle + '，' + relationTypeText(edge);
+  }
+
+  function networkSVG(graph, prepared, note, id, width, selection) {
+    selection = selection || { nodeId: '', edgeIndex: -1 };
+    const selectedNodeId = selection.nodeId ? String(selection.nodeId) : '';
+    const edgeHtml = prepared.edges.map(function (edge) {
+      const legacy = edge.legacy ? ' network-edge--legacy' : '';
+      const selectedEdge = selection.edgeIndex === edge.sourceIndex;
+      const selected = selectedEdge ? ' network-edge--selected' : '';
+      const incident = selectedNodeId && (
+        String(edge.fromId || '') === selectedNodeId ||
+        String(edge.toId || '') === selectedNodeId
+      );
+      const focus = selectedEdge
+        ? ''
+        : (incident
+          ? ' network-edge--incident'
+          : (selectedNodeId ? ' network-edge--muted' : ''));
+      const hit = '<line class="network-hit"' +
+        ' x1="' + edge.x1.toFixed(2) + '" y1="' + edge.y1.toFixed(2) + '"' +
+        ' x2="' + edge.x2.toFixed(2) + '" y2="' + edge.y2.toFixed(2) + '"' +
+        ' data-action="network-select-edge" data-edge-index="' + edge.sourceIndex + '"' +
+        ' data-edge-key="' + esc(edge.pairKey || '') + '"' +
+        ' tabindex="0" role="button" aria-label="' +
+        esc(networkEdgeAriaLabel(prepared, edge)) + '"></line>';
+      return hit +
+        '<line class="network-edge' + legacy + focus + selected + '"' +
+        ' x1="' + edge.x1.toFixed(2) + '" y1="' + edge.y1.toFixed(2) + '"' +
+        ' x2="' + edge.x2.toFixed(2) + '" y2="' + edge.y2.toFixed(2) + '"' +
+        ' data-edge-source-index="' + edge.sourceIndex + '"' +
+        ' data-edge-id="' + esc(edge.id) + '" aria-hidden="true"></line>';
+    }).join('');
+
+    const nodeHtml = prepared.nodes.map(function (node) {
+      const nodeId = String(node.id);
+      const isCenter = nodeId === id;
+      const graphNode = prepared.graphNodeMap[nodeId];
+      const domain = getDomain(graphNode ? graphNode.categoryId : '');
+      const selectedNode = selection.nodeId === nodeId;
+      const cls = 'network-node' + (isCenter ? ' network-node--center' : '') +
+        (selectedNode ? ' network-node--selected' : '');
+      const halo = isCenter
+        ? '<circle class="network-node__halo" cx="' + node.x.toFixed(2) + '" cy="' + node.y.toFixed(2) +
+          '" r="' + (node.radius + 5).toFixed(2) + '"></circle>'
+        : '';
+      const selectionRing = selectedNode
+        ? '<circle class="network-node__selection" cx="' + node.x.toFixed(2) + '" cy="' + node.y.toFixed(2) +
+          '" r="' + (node.radius + 7).toFixed(2) + '"></circle>'
+        : '';
+      const style = isCenter
+        ? ''
+        : ' style="fill:' + esc(domain.softColor) + ';stroke:' + esc(domain.color) + ';"';
+      return '<g class="' + cls + '" data-node-id="' + esc(nodeId) + '"' +
+        ' data-center="' + (isCenter ? '1' : '0') + '"' +
+        ' data-distance="' + esc(node.distance === undefined || node.distance === null ? '' : node.distance) + '"' +
+        ' data-action="network-select-node" tabindex="0" role="button"' +
+        ' aria-label="选择节点：' + esc(graphNode && graphNode.title ? graphNode.title : node.title || '未命名知识') + '"' +
+        ' aria-pressed="' + (selectedNode ? 'true' : 'false') + '">' +
+        halo +
+        selectionRing +
+        '<circle class="network-node__circle" cx="' + node.x.toFixed(2) + '" cy="' + node.y.toFixed(2) +
+        '" r="' + node.radius.toFixed(2) + '"' + style + '></circle>' +
+        '</g>';
+    }).join('');
+
+    const labelRecords = prepared.nodes.map(function (node) {
+      const nodeId = String(node.id);
+      const isCenter = nodeId === id;
+      const selectedNode = selection.nodeId === nodeId;
+      if (!isCenter && node.labelVisible !== true && !selectedNode) return '';
+      const label = isCenter
+        ? networkShortTitle(note.title, 12)
+        : (node.labelText
+          ? String(node.labelText)
+          : networkShortTitle(node.title, 8));
+      return {
+        node: node,
+        isCenter: isCenter,
+        selectedNode: selectedNode,
+        label: label,
+        hidden: !isCenter && node.labelVisible !== true,
+        weight: isCenter || selectedNode ? 700 : 600,
+        pos: networkLabelPlacement(node, prepared.centerNode, width)
+      };
+    }).filter(function (record) { return record && typeof record === 'object'; });
+    const labelBoxes = labelRecords.map(function (record) {
+      return networkLabelBox(record.label, record.pos, record.weight);
+    });
+    const nodeBoxes = prepared.nodes.map(function (node) {
+      const nodeId = String(node.id);
+      const strokeHalf = nodeId === selectedNodeId
+        ? 1.5
+        : (nodeId === String(id) ? 1.25 : 1);
+      return {
+        left: node.x - node.radius - strokeHalf,
+        right: node.x + node.radius + strokeHalf,
+        top: node.y - node.radius - strokeHalf,
+        bottom: node.y + node.radius + strokeHalf
+      };
+    });
+    const edgeSegments = prepared.edges.map(networkEdgeLabelSegment);
+    let labelDegraded = false;
+    let selectedLabelEdgeHits = 0;
+    const labelHtml = labelRecords.map(function (record, index) {
+      let pos = record.pos;
+      let labelLayout = null;
+      if (record.selectedNode && !record.isCenter) {
+        const otherLabelBoxes = labelBoxes.filter(function (box, boxIndex) {
+          return boxIndex !== index;
+        });
+        labelLayout = networkSelectedLabelPlacement(
+          record.node,
+          record.label,
+          prepared.centerNode,
+          width,
+          otherLabelBoxes,
+          nodeBoxes,
+          edgeSegments,
+          record.weight
+        );
+        pos = labelLayout.position;
+        if (labelLayout.degraded) labelDegraded = true;
+        selectedLabelEdgeHits = labelLayout.score.edgeHits;
+      }
+      const layoutState = labelLayout
+        ? (labelLayout.degraded ? 'degraded' : (labelLayout.score.edgeHits > 0 ? 'edge' : 'clear'))
+        : '';
+      const labelWidth = networkLabelWidth(record.label, record.weight);
+      return '<text class="network-node__label' + (record.isCenter ? ' network-node__label--center' : '') +
+        (record.selectedNode ? ' network-node__label--selected' : '') +
+        (labelLayout && labelLayout.degraded ? ' network-node__label--degraded' : '') + '"' +
+        ' x="' + pos.x.toFixed(2) + '" y="' + pos.y.toFixed(2) + '"' +
+        ' text-anchor="' + pos.anchor + '"' +
+        ' data-label-width="' + labelWidth.toFixed(2) + '"' +
+        (layoutState
+          ? ' data-label-layout="' + layoutState + '"' +
+            ' data-label-hard-hits="' + labelLayout.score.hardHits + '"' +
+            ' data-label-edge-hits="' + labelLayout.score.edgeHits + '"'
+          : '') +
+        '>' + esc(record.label) + '</text>';
+    }).join('');
+
+    const summary = '以' + (note.title || '未命名知识') + '为中心的关联图谱，显示 ' +
+      prepared.nodes.length + ' 个节点、' + prepared.edges.length + ' 条关系。';
+    return {
+      html: '<svg class="network-svg" viewBox="0 0 ' + width + ' ' + width + '"' +
+        ' width="100%" height="100%" preserveAspectRatio="xMidYMid meet"' +
+        ' role="group" aria-label="' + esc(summary) + '">' +
+        '<title>' + esc(summary) + '</title>' +
+        '<desc>仅展示已确认及历史确认关系；待确认和已拒绝关系不会进入图谱。</desc>' +
+        '<g class="network-layer network-edges">' + edgeHtml + '</g>' +
+        '<g class="network-layer network-nodes">' + nodeHtml + '</g>' +
+        '<g class="network-layer network-labels">' + labelHtml + '</g>' +
+        '</svg>',
+      labelDegraded: labelDegraded,
+      selectedLabelEdgeHits: selectedLabelEdgeHits
+    };
+  }
+
+  function networkBuildPage(view, width) {
+    try {
+      return networkBuildPageUnsafe(view, width);
+    } catch (e) {
+      return { ok: false, html: networkBuildErrorPage() };
+    }
+  }
+
+  function networkBuildPageUnsafe(view, width) {
+    const layoutResult = networkBuildLayoutData(view.graph, width);
+    if (layoutResult.error) {
+      return {
+        ok: false,
+        html: renderNetworkStatePage(
+          layoutResult.error,
+          '当前图谱布局结果无效，未绘制图谱，也未修改任何数据。'
+        )
+      };
+    }
+    if (layoutResult.capacity) {
+      const capacityReason = layoutResult.layout && layoutResult.layout.capacityReason;
+      return {
+        ok: false,
+        html: renderNetworkStatePage(
+          '图谱容量不足',
+          networkCapacityMessage(capacityReason) + '未绘制图谱，未删除任何节点或关系。'
+        )
+      };
+    }
+    const layout = layoutResult.layout;
+    const prepared = networkPrepareRender(view.graph, layout, view.id, width);
+    if (prepared.error) {
+      return {
+        ok: false,
+        html: renderNetworkStatePage(
+          prepared.error,
+          '当前图谱数据不完整，未绘制图谱，也未修改任何数据。'
+        )
+      };
+    }
+
+    const selection = networkResolveSelection(prepared, view.id);
+    const notices = networkBuildNotices(view.graph, prepared);
+    const svgResult = networkSVG(view.graph, prepared, view.note, view.id, width, selection);
+    const svg = svgResult.html;
+    if (svgResult.labelDegraded) {
+      notices.top.push({
+        kind: 'warn',
+        text: '选中节点标签空间不足，已采用最小碰撞位置；完整标题见下方节点信息。'
+      });
+    }
+    const infoHtml = networkInfoStackHTML(view, prepared, selection);
+    const statsText = '节点 ' + prepared.nodes.length + ' · 关系 ' + prepared.edges.length;
+
+    return {
+      ok: true,
+      html: '<div class="pkm-page" id="view-network">' +
+        pageHeader('关联图谱', { back: true }) +
+        '<div class="page-content network-page">' +
+        '<div class="network-shell-card card">' +
+        '<div class="network-shell-kicker">当前知识</div>' +
+        '<div class="network-shell-title">' + esc(view.note.title || '未命名知识') + '</div>' +
+        '<div class="network-shell-desc">' + esc(networkScopeText()) + '</div>' +
+        '<div class="network-shell-stats">' + esc(statsText) + '</div>' +
+        '</div>' +
+        networkScopeHTML() +
+        networkNoticeListHTML(notices.top) +
+        '<div class="network-help-hint" role="note">点击节点查看信息并聚焦其关系边；点击关系边查看关系类型和说明。</div>' +
+        '<div class="network-stage" id="network-stage">' + svg + '</div>' +
+        infoHtml +
+        networkNoticeListHTML(notices.bottom) +
+        '</div></div>'
+    };
+  }
+
+  function renderNetwork() {
+    const id = state.params && state.params.id ? String(state.params.id) : '';
+    if (!id) {
+      return renderNetworkStatePage(
+        '缺少知识 ID',
+        '无法确定要以哪条知识为中心，请从知识详情重新进入。'
+      );
+    }
+
+    const moduleIssue = networkModuleIssue();
+    if (moduleIssue) {
+      return renderNetworkStatePage(
+        '图谱模块不可用',
+        moduleIssue + '当前仅能使用知识详情和关系列表。'
+      );
+    }
+
+    const loaded = networkReadSnapshot();
+    if (loaded.error) {
+      return renderNetworkStatePage(
+        '图谱数据读取失败',
+        '读取当前知识时发生异常，图谱暂时无法打开。'
+      );
+    }
+    const snapshot = loaded.snapshot;
+    let note = null;
+    for (let i = 0; i < snapshot.notes.length; i += 1) {
+      const candidate = snapshot.notes[i];
+      if (candidate && candidate.id !== undefined && candidate.id !== null &&
+          String(candidate.id) === id) {
+        note = candidate;
+        break;
+      }
+    }
+    if (!note) {
+      return renderNetworkStatePage(
+        '当前知识不存在',
+        '这条知识可能已被删除，图谱无法打开。'
+      );
+    }
+
+    networkEnsureScope(id);
+    const built = networkBuildGraphData(id, snapshot);
+    if (built.error) {
+      return renderNetworkStatePage(
+        built.error,
+        '当前知识图谱无法安全构建，未绘制图谱，也未修改任何数据。'
+      );
+    }
+    const graph = built.graph;
+    const view = { id: id, graph: graph, note: note };
+    const width = networkContentWidth();
+    const rendered = networkBuildPage(view, width);
+    if (!rendered.ok) return rendered.html;
+    networkView = { id: id, graph: graph, note: note, width: width };
+    return rendered.html;
+  }
+
   function rateNoteStatus(rating) {
     const id = state.params && state.params.id;
     const note = id ? getNote(id) : null;
@@ -3480,25 +4903,62 @@ const TodayReviewOverview = (function () {
   }
 
   // ---------------- 豆包训练复制 ----------------
+  function showManualCopy(text) {
+    state.manualCopy.open = true;
+    state.manualCopy.text = String(text || '');
+    render({ keepScroll: true });
+    toast('自动复制失败，请手动复制');
+  }
+  function manualCopySheetHTML() {
+    if (!state.manualCopy.open) return '';
+    return '<div class="sheet-mask" data-mask="manual-copy"><div class="sheet manual-copy-sheet">' +
+      '<div class="sheet-handle"></div>' +
+      '<div class="sheet-head"><div><div class="sheet-title">手动复制训练内容</div>' +
+      '<div class="sheet-subtitle">浏览器未能自动复制，请手动选择并复制下方内容</div></div>' +
+      '<div class="sheet-close" data-action="close-manual-copy">×</div></div>' +
+      '<div class="manual-copy-body">' +
+      '<div class="manual-copy-hint">点击“选中全部”，再按 Ctrl+C 或长按复制。</div>' +
+      '<textarea class="manual-copy-textarea" id="manual-copy-text" readonly wrap="soft" spellcheck="false" aria-label="豆包主观问答训练内容">' + esc(state.manualCopy.text) + '</textarea>' +
+      '</div>' +
+      '<div class="sheet-actions manual-copy-actions">' +
+      '<button type="button" class="ghost-btn" data-action="close-manual-copy">关闭</button>' +
+      '<button type="button" class="primary-btn" data-action="select-manual-copy">选中全部</button>' +
+      '</div>' +
+      '<div class="safe-spacer"></div></div></div>';
+  }
   function copyText(text, successMsg) {
     const fallback = function () {
+      let ta = null;
+      let ok = false;
       try {
-        const ta = document.createElement('textarea');
+        ta = document.createElement('textarea');
         ta.value = text;
         ta.setAttribute && ta.setAttribute('readonly', 'readonly');
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
         document.body.appendChild(ta);
         ta.select();
-        const ok = document.execCommand ? document.execCommand('copy') : false;
-        document.body.removeChild(ta);
-        toast(ok ? successMsg : '复制失败，请手动长按复制');
+        ok = document.execCommand ? document.execCommand('copy') : false;
       } catch (e) {
-        toast('复制失败，请手动长按复制');
+        ok = false;
       }
+      try {
+        if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+      } catch (e) {}
+      if (ok) toast(successMsg);
+      else showManualCopy(text);
     };
     if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { toast(successMsg); }, fallback);
+      try {
+        const pending = navigator.clipboard.writeText(text);
+        if (pending && typeof pending.then === 'function') {
+          pending.then(function () { toast(successMsg); }, fallback);
+          return;
+        }
+        fallback();
+      } catch (e) {
+        fallback();
+      }
     } else {
       fallback();
     }
@@ -3571,6 +5031,21 @@ const TodayReviewOverview = (function () {
   function handleAction(action, el) {
     switch (action) {
       case 'back': back(); return;
+      case 'close-manual-copy':
+        state.manualCopy.open = false;
+        render({ keepScroll: true });
+        return;
+      case 'select-manual-copy': {
+        const textarea = document.getElementById('manual-copy-text');
+        if (textarea) {
+          textarea.focus();
+          if (textarea.select) textarea.select();
+          if (textarea.setSelectionRange) {
+            try { textarea.setSelectionRange(0, textarea.value.length); } catch (e) {}
+          }
+        }
+        return;
+      }
       case 'go-tab': goTab(el.dataset.tab); return;
       case 'go-library-tab': goTab('library'); return;
       case 'open-review':
@@ -3851,6 +5326,41 @@ const TodayReviewOverview = (function () {
         state.learning.selectedDate = el.dataset.date;
         render({ keepScroll: true });
         return;
+      case 'network-set-depth': {
+        const depth = networkNormalizeDepth(el.dataset && el.dataset.depth);
+        if (state.network.depth === depth) return;
+        state.network.depth = depth;
+        render({ keepScroll: true, focusId: 'network-depth-' + depth });
+        return;
+      }
+      case 'network-select-node': {
+        const nodeId = el.dataset && el.dataset.nodeId ? String(el.dataset.nodeId) : '';
+        if (!nodeId) return;
+        if (state.network.selectedNodeId === nodeId && state.network.selectedEdgeIndex < 0) return;
+        state.network.selectedNodeId = nodeId;
+        state.network.selectedEdgeIndex = -1;
+        state.network.selectedEdgeKey = '';
+        render({ keepScroll: true });
+        networkFocusCurrentSelection();
+        return;
+      }
+      case 'network-select-edge': {
+        const edgeIndex = Number(el.dataset && el.dataset.edgeIndex);
+        const edgeKey = el.dataset && el.dataset.edgeKey ? String(el.dataset.edgeKey) : '';
+        if (!Number.isInteger(edgeIndex) || edgeIndex < 0) return;
+        if (state.network.selectedEdgeIndex === edgeIndex &&
+            (!edgeKey || state.network.selectedEdgeKey === edgeKey)) return;
+        state.network.selectedEdgeIndex = edgeIndex;
+        state.network.selectedEdgeKey = edgeKey;
+        render({ keepScroll: true });
+        networkFocusCurrentSelection();
+        return;
+      }
+      case 'open-network': {
+        const networkId = el.dataset && el.dataset.id ? String(el.dataset.id) : '';
+        goSub('network', networkId ? { id: networkId } : {});
+        return;
+      }
       case 'open-note':
         state.detail.viewMode = 'full';
         state.detail.briefEditorOpen = false;
@@ -3875,11 +5385,6 @@ const TodayReviewOverview = (function () {
         state.detail.moreOpen = true; render(); return;
       case 'close-note-more':
         state.detail.moreOpen = false; render(); return;
-      case 'switch-detail-mode':
-        state.detail.viewMode = el.dataset.mode === 'brief' ? 'brief' : 'full';
-        state.detail.briefEditorOpen = false;
-        render();
-        return;
       case 'open-brief-editor':
         state.detail.briefEditorOpen = true;
         render();
@@ -4091,6 +5596,7 @@ const TodayReviewOverview = (function () {
     else if (mask === 'review-doubao') state.review.doubaoPickerOpen = false;
     else if (mask === 'relation') { state.relation.editorOpen = false; state.relation.editingOtherId = ''; }
     else if (mask === 'qa') { state.qa.formOpen = false; state.qa.editingId = ''; }
+    else if (mask === 'manual-copy') state.manualCopy.open = false;
     render({ keepScroll: true });
     return true;
   }
@@ -4152,9 +5658,17 @@ const TodayReviewOverview = (function () {
     }
   });
   app.addEventListener('keydown', function (e) {
-    if (e.key !== 'Enter') return;
     const t = e.target;
     if (!t) return;
+    const networkActionEl = typeof t.closest === 'function'
+      ? t.closest('[data-action="network-select-node"], [data-action="network-select-edge"]')
+      : null;
+    if (networkActionEl && (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar')) {
+      e.preventDefault();
+      handleAction(networkActionEl.dataset.action, networkActionEl);
+      return;
+    }
+    if (e.key !== 'Enter') return;
     if (t.id === 'home-search') {
       e.preventDefault();
       state.library.q = state.home.q.trim();
@@ -4171,6 +5685,11 @@ const TodayReviewOverview = (function () {
   app.addEventListener('change', function (e) {
     const t = e.target;
     if (!t || !t.id) return;
+    if (t.id === 'network-domain-filter') {
+      state.network.domainId = networkNormalizeDomainId(t.value);
+      render({ keepScroll: true, focusId: 'network-domain-filter' });
+      return;
+    }
     if (t.id === 'import-file') { handleImportFile(e); return; }
     if (t.id === 'edit-reviewDate' && state.edit) {
       state.edit.reviewDate = t.value;

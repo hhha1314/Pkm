@@ -72,7 +72,9 @@ function listNotes() {
 }
 
 function getNote(id) {
-  return DB.load().notes.find(n => n.id === id) || null;
+  return DB.load().notes.find(function (n) {
+    return isPlainObject(n) && n.id === id;
+  }) || null;
 }
 
 // ---------- 知识关联（与云端 relations 语义兼容的本地边存储）----------

@@ -49,8 +49,8 @@
       const domain = typeof getDomain === 'function' ? getDomain(item.categoryId) : null;
       const domainName = item.domainName || (domain && domain.name) || '';
       lines.push('领域：' + domainName);
-      const subName = item.subCategoryName || (typeof getCategoryLabel === 'function' && item.subCategoryId ? getCategoryLabel(item.subCategoryId) : '');
-      const thirdName = item.thirdCategoryName || (typeof getCategoryLabel === 'function' && item.thirdCategoryId ? getCategoryLabel(item.thirdCategoryId) : '');
+      const subName = String(item.subCategoryName || '').trim();
+      const thirdName = String(item.thirdCategoryName || '').trim();
       if (subName) lines.push('分类：' + subName + (thirdName ? ' / ' + thirdName : ''));
       DIMENSIONS.forEach(function (dimension) {
         lines.push(dimension.fullName + '：' + (String(item[dimension.key] || '').trim() || '（未填写）'));

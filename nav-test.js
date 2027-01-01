@@ -319,5 +319,106 @@ test('复习中心五个内部 tab 与核心入口可达，二级返回保持当
   assert.strictEqual(activeReviewTab(), 'practice');
 });
 
+test('豆包深度提示词包含标题、领域、七维、原文和分类名称', function () {
+  const note = baseNote('prompt-note', '提示词样本', {
+    sourceText: '完整原文内容',
+    subCategoryName: '子分类甲',
+    thirdCategoryName: '三级分类乙',
+    tags: ['标签甲']
+  });
+  const prompt = ctx.PKMDoubao.buildDoubaoPrompt('deep', note);
+  assert.ok(prompt.indexOf('你是一位私人知识教练。') >= 0);
+  assert.ok(prompt.indexOf('【知识】提示词样本') >= 0);
+  assert.ok(prompt.indexOf('领域：认知与思维') >= 0);
+  assert.ok(prompt.indexOf('知 · 是什么：完整知识') >= 0);
+  assert.ok(prompt.indexOf('因 · 为什么：完整原因') >= 0);
+  assert.ok(prompt.indexOf('理 · 如何运行：完整原理') >= 0);
+  assert.ok(prompt.indexOf('联 · 与哪些知识有关：完整关联') >= 0);
+  assert.ok(prompt.indexOf('证 · 局限与反例：完整反思') >= 0);
+  assert.ok(prompt.indexOf('用 · 如何应用：完整应用') >= 0);
+  assert.ok(prompt.indexOf('思 · 我的总结：完整思想') >= 0);
+  assert.ok(prompt.indexOf('分类：子分类甲 / 三级分类乙') >= 0);
+  assert.ok(prompt.indexOf('【原文】\n完整原文内容') >= 0);
+  assert.strictEqual(prompt.indexOf('标签甲'), -1);
+  assert.strictEqual(prompt.indexOf('undefined'), -1);
+});
+
+test('豆包深度训练复制成功时传递完整提示词', function () {
+  resetHome();
+  const current = db();
+  current.notes[0].sourceText = '复制原文内容';
+  store['pkm_web_v1'] = JSON.stringify(current);
+  click('open-note', { id: 'n1' });
+  const original = navigator.clipboard.writeText;
+  const copied = [];
+  navigator.clipboard.writeText = function (text) {
+    copied.push(text);
+    return Promise.resolve();
+  };
+  try {
+    click('copy-doubao-deep');
+  } finally {
+    navigator.clipboard.writeText = original;
+  }
+  assert.strictEqual(copied.length, 1);
+  assert.ok(copied[0].indexOf('【知识】知识 A') >= 0);
+  assert.ok(copied[0].indexOf('复制原文内容') >= 0);
+});
+
+test('豆包训练复制失败时展开完整可手动复制的提示词', function () {
+  resetHome();
+  const current = db();
+  current.notes[0].sourceText = '失败场景原文';
+  store['pkm_web_v1'] = JSON.stringify(current);
+  click('open-note', { id: 'n1' });
+  const beforeCopy = store['pkm_web_v1'];
+  const originalClipboard = navigator.clipboard.writeText;
+  const hadExec = Object.prototype.hasOwnProperty.call(document, 'execCommand');
+  const originalExec = document.execCommand;
+  navigator.clipboard.writeText = function () {
+    return {
+      then: function (resolve, reject) {
+        reject(new Error('clipboard denied'));
+      }
+    };
+  };
+  document.execCommand = function () { return false; };
+  try {
+    click('copy-doubao-deep');
+    assert.ok(html().indexOf('manual-copy-sheet') >= 0);
+    assert.ok(html().indexOf('手动复制训练内容') >= 0);
+    assert.ok(html().indexOf('id="manual-copy-text"') >= 0);
+    assert.ok(html().indexOf('readonly') >= 0);
+    assert.ok(html().indexOf('【知识】知识 A') >= 0);
+    assert.ok(html().indexOf('失败场景原文') >= 0);
+    assert.ok(html().indexOf('思 · 我的总结：完整思想') >= 0);
+    assert.strictEqual(store['pkm_web_v1'], beforeCopy);
+
+    const textarea = {
+      value: 'placeholder',
+      selected: false,
+      focused: false,
+      range: null,
+      focus: function () { this.focused = true; },
+      select: function () { this.selected = true; },
+      setSelectionRange: function (start, end) { this.range = [start, end]; }
+    };
+    elements['manual-copy-text'] = textarea;
+    click('select-manual-copy');
+    assert.strictEqual(textarea.focused, true);
+    assert.strictEqual(textarea.selected, true);
+    assert.deepStrictEqual(textarea.range, [0, 'placeholder'.length]);
+
+    click('close-manual-copy');
+    assert.strictEqual(html().indexOf('manual-copy-sheet') === -1, true);
+  } finally {
+    delete elements['manual-copy-text'];
+    navigator.clipboard.writeText = originalClipboard;
+    if (hadExec) document.execCommand = originalExec;
+    else delete document.execCommand;
+    click('close-manual-copy');
+  }
+});
+
 console.log('\nnav-test.js 结果: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
